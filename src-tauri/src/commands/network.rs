@@ -1,6 +1,6 @@
 use super::blocking_api;
 use crate::{
-    models::{ApiError, ApiResult, AppResult, ScanEndpoint},
+    models::{ApiError, ApiResult, AppResult, LocalSubnetInfo, ScanEndpoint},
     validation,
 };
 use if_addrs::IfAddr;
@@ -56,6 +56,31 @@ impl Drop for ScanGuard {
     fn drop(&mut self) {
         SCAN_ACTIVE.store(false, Ordering::Release);
     }
+}
+
+#[tauri::command]
+pub async fn list_local_subnets() -> ApiResult<Vec<LocalSubnetInfo>> {
+    blocking_api(|| {
+        let subnets = match detect_private_ipv4_subnets() {
+            Ok(list) => list,
+            Err(_) => return Ok(Vec::new()),
+        };
+        Ok(subnets
+            .into_iter()
+            .take(MAX_AUTO_SUBNETS)
+            .enumerate()
+            .filter_map(|(index, subnet)| {
+                let local_ip = subnet.local_ips.first()?.to_string();
+                Some(LocalSubnetInfo {
+                    cidr: format!("{}/24", subnet.network),
+                    interface_name: subnet.interface_name,
+                    local_ip,
+                    primary: index == 0,
+                })
+            })
+            .collect())
+    })
+    .await
 }
 
 #[tauri::command]

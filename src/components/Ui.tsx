@@ -39,7 +39,7 @@ export function DeviceIdentity({ device, compact = false, showTransport = true, 
   if (!device) return <span className="muted">未选择设备</span>;
   return (
     <div className={`device-identity ${compact ? "device-identity-compact" : ""}`}>
-      <span className={`platform-orb ${device.platform}`}>{device.platform === "android" ? "A" : "i"}</span>
+      <span className={`platform-orb ${device.platform}`}>{device.platform === "android" ? "A" : device.platform === "harmony" ? "H" : "i"}</span>
       <div>
         <strong>{device.name}</strong>
         <span>{maskIdentifier(device.id)}{showTransport && ` · ${device.transport.toUpperCase()}`}{statusLabel && ` · ${statusLabel}`}</span>

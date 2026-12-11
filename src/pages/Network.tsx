@@ -1,9 +1,10 @@
-import { AlertTriangle, ArrowDownToLine, ArrowRight, ArrowUpFromLine, Cable, CheckCircle2, CircleDot, Clock3, Copy, Globe2, KeyRound, LoaderCircle, Network as NetworkIcon, Plus, RefreshCw, Router, Trash2, Unplug, Usb } from "lucide-react";
+import { AlertTriangle, ArrowDownToLine, ArrowRight, ArrowUpFromLine, Cable, Copy, FileKey2, Globe2, KeyRound, LoaderCircle, Network as NetworkIcon, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2, Unplug, Upload, Usb } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { writeClipboardText } from "../lib/clipboard";
-import { Button, Field, InlineNotice, Panel, StatusBadge, StatusDot, Tabs } from "../components/Ui";
-import type { ActivityItem, CreateIosPortTunnelRequest, Device, IosPortTunnel, IosPortTunnelDirection, IosPortTunnelTransport, IosSshSession, PortMapping, ToastMessage, ToolHealth } from "../types";
+import { chooseCertificateFile } from "../lib/dialog";
+import { Button, Field, InlineNotice, Panel, StatusBadge, StatusDot } from "../components/Ui";
+import type { ActivityItem, AndroidCaptureHealth, CaCertInfo, CreateIosPortTunnelRequest, Device, IosPortTunnel, IosPortTunnelDirection, IosPortTunnelTransport, IosSshSession, LocalSubnetInfo, PortMapping, ToastMessage, ToolHealth } from "../types";
 
 interface NetworkProps {
   activeDevice?: Device;
@@ -19,30 +20,36 @@ interface NetworkProps {
 }
 
 const networkPageCache: {
-  tab?: "mapping" | "proxy";
-  lastIntent?: "mapping" | "proxy";
   mappingDirection: "forward" | "reverse";
   localPort: string;
   remotePort: string;
   proxyHost?: string;
   proxyPort?: string;
   proxyMode?: "reverse" | "lan";
+  writeSystemProxy: boolean;
   mappingsByDevice: Map<string, PortMapping[]>;
 } = {
   mappingDirection: "forward",
-  localPort: "8080",
-  remotePort: "8080",
+  localPort: "27042",
+  remotePort: "27042",
+  writeSystemProxy: true,
   mappingsByDevice: new Map(),
 };
+
+const MAPPING_PRESETS: Array<{ label: string; direction: "forward" | "reverse"; local: string; remote: string }> = [
+  { label: "Frida 27042", direction: "forward", local: "27042", remote: "27042" },
+  { label: "Drozer 31415", direction: "forward", local: "31415", remote: "31415" },
+  { label: "WebView 9222", direction: "forward", local: "9222", remote: "9222" },
+  { label: "JDWP 8700", direction: "forward", local: "8700", remote: "8700" },
+  { label: "Burp 8080", direction: "reverse", local: "8080", remote: "8080" },
+];
 
 export default function NetworkPage(props: NetworkProps) {
   if (props.activeDevice?.platform === "ios") return <IosNetworkWorkspace {...props} device={props.activeDevice} />;
   return <AndroidNetworkWorkspace {...props} />;
 }
 
-function AndroidNetworkWorkspace({ activeDevice, initialTab = "proxy", defaultProxyHost = "127.0.0.1", defaultProxyPort = "8080", notify, record }: NetworkProps) {
-  const explicitTabChanged = networkPageCache.lastIntent !== undefined && networkPageCache.lastIntent !== initialTab;
-  const [tab, setTabState] = useState<"mapping" | "proxy">(() => explicitTabChanged ? initialTab : networkPageCache.tab ?? initialTab);
+function AndroidNetworkWorkspace({ activeDevice, defaultProxyHost = "127.0.0.1", defaultProxyPort = "8080", notify, record }: NetworkProps) {
   const [busyDeviceId, setBusyDeviceId] = useState<string>();
   const [mappings, setMappings] = useState<PortMapping[]>(() => activeDevice ? networkPageCache.mappingsByDevice.get(activeDevice.id) ?? [] : []);
   const [mappingsDeviceId, setMappingsDeviceId] = useState(activeDevice?.id ?? "");
@@ -52,25 +59,59 @@ function AndroidNetworkWorkspace({ activeDevice, initialTab = "proxy", defaultPr
   const [proxyHost, setProxyHostState] = useState(networkPageCache.proxyHost ?? (defaultProxyHost === "127.0.0.1" ? "" : defaultProxyHost));
   const [proxyPort, setProxyPortState] = useState(networkPageCache.proxyPort ?? defaultProxyPort);
   const [proxyMode, setProxyModeState] = useState<"reverse" | "lan">(networkPageCache.proxyMode ?? (defaultProxyHost === "127.0.0.1" ? "reverse" : "lan"));
+  const [writeSystemProxy, setWriteSystemProxyState] = useState<boolean>(networkPageCache.writeSystemProxy);
   const [liveProxyValue, setLiveProxyValue] = useState<string>();
+  const [liveProxyLoading, setLiveProxyLoading] = useState(false);
+  const [localSubnets, setLocalSubnets] = useState<LocalSubnetInfo[]>([]);
+  const [captureHealth, setCaptureHealth] = useState<AndroidCaptureHealth>();
+  const [healthBusy, setHealthBusy] = useState(false);
+  const [caCert, setCaCert] = useState<{ path: string; info: CaCertInfo }>();
+  const [caBusy, setCaBusy] = useState(false);
   const androidReady = activeDevice?.platform === "android" && activeDevice.state === "online";
   const activeDeviceIdRef = useRef(activeDevice?.id);
   const mappingRequestNumbers = useRef(new Map<string, number>());
   activeDeviceIdRef.current = activeDevice?.id;
   const busy = busyDeviceId === activeDevice?.id;
   const visibleMappings = mappingsDeviceId === activeDevice?.id ? mappings : [];
-  const setTab = (next: "mapping" | "proxy") => { networkPageCache.tab = next; setTabState(next); };
+
   const setMappingDirection = (next: "forward" | "reverse") => { networkPageCache.mappingDirection = next; setMappingDirectionState(next); };
   const setLocalPort = (next: string) => { networkPageCache.localPort = next; setLocalPortState(next); };
   const setRemotePort = (next: string) => { networkPageCache.remotePort = next; setRemotePortState(next); };
   const setProxyHost = (next: string) => { networkPageCache.proxyHost = next; setProxyHostState(next); };
   const setProxyPort = (next: string) => { networkPageCache.proxyPort = next; setProxyPortState(next); };
   const setProxyMode = (next: "reverse" | "lan") => { networkPageCache.proxyMode = next; setProxyModeState(next); };
+  const setWriteSystemProxy = (next: boolean) => { networkPageCache.writeSystemProxy = next; setWriteSystemProxyState(next); };
 
   useEffect(() => {
-    networkPageCache.lastIntent = initialTab;
-    networkPageCache.tab = tab;
-  }, [initialTab, tab]);
+    let active = true;
+    void api.localSubnets().then((list) => {
+      if (!active) return;
+      setLocalSubnets(list);
+      if (!networkPageCache.proxyHost && list[0]?.localIp) {
+        setProxyHostState((current) => current || list[0].localIp);
+      }
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  const refreshLiveProxy = async (targetDevice = activeDevice) => {
+    if (!targetDevice || targetDevice.platform !== "android" || targetDevice.state !== "online") {
+      setLiveProxyValue(undefined);
+      return;
+    }
+    const targetId = targetDevice.id;
+    setLiveProxyLoading(true);
+    try {
+      const result = await api.shell(targetId, "settings get global http_proxy");
+      if (activeDeviceIdRef.current !== targetId) return;
+      const raw = (result.stdout ?? "").trim();
+      setLiveProxyValue(!raw || raw === "null" || raw === ":0" ? "" : raw);
+    } catch {
+      if (activeDeviceIdRef.current === targetId) setLiveProxyValue(undefined);
+    } finally {
+      if (activeDeviceIdRef.current === targetId) setLiveProxyLoading(false);
+    }
+  };
 
   const refreshMappings = async () => {
     const requestDevice = activeDevice;
@@ -103,17 +144,55 @@ function AndroidNetworkWorkspace({ activeDevice, initialTab = "proxy", defaultPr
 
   useEffect(() => {
     setLiveProxyValue(undefined);
+    setCaptureHealth(undefined);
     void refreshMappings();
+    void refreshLiveProxy(activeDevice);
   }, [activeDevice?.id, activeDevice?.platform, activeDevice?.state]);
 
-  const inspectLiveProxy = () => run(async () => {
-    if (!activeDevice || !androidReady) throw new Error("请选择一台在线 Android 设备");
-    const result = await api.shell(activeDevice.id, "settings get global http_proxy");
-    const raw = (result.stdout ?? "").trim();
-    const label = !raw || raw === "null" || raw === ":0" ? "未设置（直连）" : raw;
-    setLiveProxyValue(label);
-    notify("info", "当前 Android 系统代理", label);
-  });
+  const runCaptureHealthCheck = async () => {
+    if (!activeDevice || !androidReady || healthBusy) return;
+    setHealthBusy(true);
+    try {
+      const port = Number(proxyPort) || 8080;
+      const health = await api.inspectAndroidCaptureHealth(activeDevice.id, port);
+      setCaptureHealth(health);
+      notify(health.hostPortListening ? "success" : "warning", "抓包环境自检完成", `端口 ${port} · ${health.hostPortListening ? "本机监听正常" : "本机未监听"}`);
+    } catch (error) {
+      notify("error", "抓包自检失败", error instanceof Error ? error.message : String(error));
+    } finally {
+      setHealthBusy(false);
+    }
+  };
+
+  const selectCaCert = async () => {
+    const selected = await chooseCertificateFile();
+    if (!selected) return;
+    setCaBusy(true);
+    try {
+      const info = await api.inspectCaCertFile(selected);
+      setCaCert({ path: selected, info });
+      notify("success", "CA 证书哈希计算完成", `推荐文件名：${info.recommendedFilename}`);
+    } catch (error) {
+      notify("error", "无法解析 CA 证书", error instanceof Error ? error.message : String(error));
+    } finally {
+      setCaBusy(false);
+    }
+  };
+
+  const pushCaCert = async () => {
+    if (!activeDevice || !androidReady || !caCert || caBusy) return;
+    setCaBusy(true);
+    try {
+      const res = await api.pushAndroidCaCert(activeDevice.id, caCert.path);
+      if (!res.success) throw new Error(res.message);
+      notify("success", "CA 证书已推送到手机", res.message);
+      record("推送抓包 CA 证书", `${activeDevice.name} · ${caCert.info.recommendedFilename}`);
+    } catch (error) {
+      notify("error", "推送 CA 证书失败", error instanceof Error ? error.message : String(error));
+    } finally {
+      setCaBusy(false);
+    }
+  };
 
   const copyEndpoint = async (label: string, value: string) => {
     try {
@@ -136,12 +215,12 @@ function AndroidNetworkWorkspace({ activeDevice, initialTab = "proxy", defaultPr
     if (!activeDevice || !androidReady) throw new Error("请选择一台在线 Android 设备");
     const localNumber = Number(localPort);
     const remoteNumber = Number(remotePort);
-    if (!localNumber || localNumber > 65535 || !remoteNumber || remoteNumber > 65535) throw new Error("请输入有效端口");
+    if (!localNumber || localNumber > 65535 || !remoteNumber || remoteNumber > 65535) throw new Error("请输入有效端口（1–65535）");
     const mapping: PortMapping = { serial: activeDevice.id, direction: mappingDirection, local: `tcp:${localNumber}`, remote: `tcp:${remoteNumber}` };
     const current = await api.mappings(activeDevice.id).catch(() => networkPageCache.mappingsByDevice.get(activeDevice.id) ?? []);
     const alreadyMapped = current.some((item) => item.direction === mapping.direction && item.local === mapping.local && item.remote === mapping.remote);
     if (alreadyMapped) {
-      notify("info", "映射已在使用", `${mappingDirection.toUpperCase()} · ${mapping.local} → ${mapping.remote}`);
+      notify("info", "映射已活跃", `${mappingDirection.toUpperCase()} · ${mapping.local} → ${mapping.remote}`);
       networkPageCache.mappingsByDevice.set(activeDevice.id, current);
       if (activeDeviceIdRef.current === activeDevice.id) {
         setMappingsDeviceId(activeDevice.id);
@@ -163,11 +242,23 @@ function AndroidNetworkWorkspace({ activeDevice, initialTab = "proxy", defaultPr
     await refreshMappings();
   });
 
-  const applyProxy = (setSystemProxy: boolean) => run(async () => {
+  const clearAllMappings = () => run(async () => {
+    if (!activeDevice || !androidReady || !visibleMappings.length) return;
+    let removed = 0;
+    for (const mapping of visibleMappings) {
+      const res = await api.removeMapping(mapping).catch(() => ({ success: false }));
+      if (res.success) removed += 1;
+    }
+    notify("success", `已清理 ${removed} 条映射`);
+    record("清空端口映射", `${activeDevice.name} · 共 ${removed} 条`);
+    await refreshMappings();
+  });
+
+  const applyProxy = () => run(async () => {
     if (!activeDevice || !androidReady) throw new Error("请选择一台在线 Android 设备");
     const port = Number(proxyPort);
     if (!port || port > 65535) throw new Error("代理端口无效");
-    if (proxyMode === "lan" && !proxyHost.trim()) throw new Error("请输入可被设备访问的测试主机地址");
+    if (proxyMode === "lan" && !proxyHost.trim()) throw new Error("请选择或输入可被设备访问的本机局域网 IP");
     let reverseCreated = false;
     try {
       if (proxyMode === "reverse") {
@@ -180,17 +271,18 @@ function AndroidNetworkWorkspace({ activeDevice, initialTab = "proxy", defaultPr
           reverseCreated = true;
         }
       }
-      if (proxyMode === "reverse" && !setSystemProxy) {
-        notify("success", "USB Reverse 已创建", `设备 127.0.0.1:${port} → 本机 ${port}；未修改 Android 系统代理。`);
-        record("创建代理 Reverse", `${activeDevice.name} · tcp:${port} · 未设置系统代理`);
+      if (proxyMode === "reverse" && !writeSystemProxy) {
+        notify("success", "USB Reverse 已就绪", `设备 127.0.0.1:${port} → 本机 ${port}（未修改系统 http_proxy）`);
+        record("创建代理 Reverse", `${activeDevice.name} · tcp:${port}`);
         await refreshMappings();
         return;
       }
       const targetHost = proxyMode === "reverse" ? "127.0.0.1" : proxyHost.trim();
       const result = await api.setProxy(activeDevice.id, targetHost, port);
       if (!result.success) throw new Error(result.message);
-      notify("success", "测试代理已就绪", proxyMode === "reverse" ? `设备 127.0.0.1:${port} → 本机 Burp ${port}` : `${targetHost}:${port}`);
-      record("设置 Android 测试代理", `${activeDevice.name} · ${proxyMode === "reverse" ? "USB Reverse" : targetHost}:${port}`);
+      setLiveProxyValue(`${targetHost}:${port}`);
+      notify("success", "抓包代理已启用", proxyMode === "reverse" ? `USB Reverse + 系统代理 127.0.0.1:${port}` : `局域网代理 ${targetHost}:${port}`);
+      record("启用 Android 抓包代理", `${activeDevice.name} · ${targetHost}:${port}`);
       await refreshMappings();
     } catch (error) {
       if (reverseCreated) await api.removeMapping({ serial: activeDevice.id, direction: "reverse", local: `tcp:${port}`, remote: `tcp:${port}` }).catch(() => undefined);
@@ -202,74 +294,175 @@ function AndroidNetworkWorkspace({ activeDevice, initialTab = "proxy", defaultPr
     if (!activeDevice || !androidReady) throw new Error("请选择一台在线 Android 设备");
     const result = await api.clearProxy(activeDevice.id);
     if (!result.success) throw new Error(result.message);
-    notify("success", "设备系统代理已恢复", "Reverse 映射保持不变，可继续供 Reqable 等工具使用。 ");
+    setLiveProxyValue("");
+    notify("success", "已恢复系统直连", "Android 全局 http_proxy 已清除。");
     record("恢复 Android 系统代理", activeDevice.name);
-  });
-
-  const removeProxyReverse = () => run(async () => {
-    if (!activeDevice || !androidReady) throw new Error("请选择一台在线 Android 设备");
-    const port = Number(proxyPort) || 8080;
-    const endpoint = `tcp:${port}`;
-    const current = await api.mappings(activeDevice.id).catch(() => networkPageCache.mappingsByDevice.get(activeDevice.id) ?? []);
-    const existing = current.find((mapping) => mapping.direction === "reverse" && mapping.local === endpoint && mapping.remote === endpoint);
-    if (!existing) {
-      notify("info", "当前端口没有 Reverse", `${endpoint} 无需移除；系统代理未修改。`);
-      return;
-    }
-    const result = await api.removeMapping(existing);
-    if (!result.success) throw new Error(result.message);
-    notify("success", "USB Reverse 已移除", `没有修改 Android 系统代理。tcp:${port}`);
-    record("移除代理 Reverse", `${activeDevice.name} · tcp:${port}`);
-    await refreshMappings();
   });
 
   const proxyEndpoint = `tcp:${Number(proxyPort) || 0}`;
   const matchingReverse = visibleMappings.find((mapping) => mapping.direction === "reverse" && mapping.local === proxyEndpoint && mapping.remote === proxyEndpoint);
+  const drozerMapping = visibleMappings.find((mapping) => mapping.direction === "forward" && mapping.remote === "tcp:31415");
 
   return <div className="page network-page">
-    <div className="page-heading"><div><span className="eyebrow">TRAFFIC & PORTS</span><h1>网络</h1><p>测试代理与 ADB 端口映射；设备配对和发现已归入“设备”。</p></div></div>
-    <Tabs value={tab} onChange={setTab} options={[{ id: "proxy", label: "测试代理" }, { id: "mapping", label: "端口映射" }]} />
+    <div className="page-heading">
+      <div><span className="eyebrow">TRAFFIC & PORT FORWARDING</span><h1>网络与抓包</h1><p>抓包代理与 ADB 端口映射同屏联动；右侧实时展示所有活跃映射。</p></div>
+      <div className="heading-actions">
+        <Button icon={<RefreshCw className={liveProxyLoading ? "spin" : ""} size={14} />} disabled={!androidReady || busy} onClick={() => { void refreshMappings(); void refreshLiveProxy(); }}>刷新状态</Button>
+      </div>
+    </div>
 
-    {tab === "proxy" && <div className="network-grid">
-      <Panel title={<><Globe2 size={17} /> Android 测试代理</>} className="span-5">
-        <div className="form-stack">
-          <InlineNotice tone="info" title="隧道与系统代理分开控制">Reqable 等工具会自行接管代理时，只创建 Reverse；需要 Burp 全局代理时再选择“Reverse + 系统代理”。</InlineNotice>
-          <Field label="目标设备"><div className="input-like">{androidReady ? activeDevice.name : "请选择在线 Android 设备"}</div></Field>
-          <div className="proxy-mode-picker"><button className={proxyMode === "reverse" ? "active" : ""} onClick={() => setProxyMode("reverse")}><Cable size={18} /><span><strong>USB 反向隧道</strong><small>推荐 · 本机同端口</small></span></button><button className={proxyMode === "lan" ? "active" : ""} onClick={() => setProxyMode("lan")}><NetworkIcon size={18} /><span><strong>局域网直连</strong><small>设备访问主机 IP</small></span></button></div>
-          <div className="field-row">{proxyMode === "lan" && <Field label="测试主机 IP"><input value={proxyHost} onChange={(event) => setProxyHost(event.target.value)} placeholder="192.168.1.2" /></Field>}<Field label="Burp 监听端口"><input value={proxyPort} onChange={(event) => setProxyPort(event.target.value.replace(/\D/g, "").slice(0, 5))} inputMode="numeric" /></Field></div>
-          <div className="preset-row"><span>常用</span><button type="button" onClick={() => setProxyPort("8080")}>Burp 8080</button><button type="button" onClick={() => setProxyPort("9000")}>Reqable 9000</button><button type="button" onClick={() => setProxyPort("8888")}>Charles 8888</button><button type="button" onClick={() => setProxyPort("8081")}>mitm 8081</button></div>
-          {liveProxyValue !== undefined && <InlineNotice tone={liveProxyValue.includes("未设置") ? "info" : "warning"} title="设备当前 http_proxy">{liveProxyValue}</InlineNotice>}
-          {proxyMode === "reverse" && <InlineNotice tone={matchingReverse ? "success" : "info"} title={matchingReverse ? "当前端口 Reverse 已活跃" : "当前端口尚未建立 Reverse"}>{matchingReverse ? `${proxyEndpoint} 已复用，再次点击不会重复创建。` : `当前设备共有 ${visibleMappings.length} 条映射。`} <button type="button" className="text-button" onClick={() => setTab("mapping")}>查看全部映射</button></InlineNotice>}
-          <div className="button-row proxy-actions">{proxyMode === "reverse" ? <><Button variant="primary" icon={busy ? <LoaderCircle className="spin" size={14} /> : <Cable size={14} />} disabled={!androidReady || busy} onClick={() => applyProxy(false)}>仅创建 Reverse</Button><Button disabled={!androidReady || busy} onClick={() => applyProxy(true)}>Reverse + 系统代理</Button><Button variant="ghost" disabled={!androidReady || busy} onClick={removeProxyReverse}>移除 Reverse</Button></> : <Button variant="primary" icon={busy ? <LoaderCircle className="spin" size={14} /> : <Globe2 size={14} />} disabled={!androidReady || busy} onClick={() => applyProxy(true)}>设置系统代理</Button>}<Button variant="ghost" disabled={!androidReady || busy} onClick={inspectLiveProxy}>检测当前代理</Button><Button variant="ghost" disabled={!androidReady || busy} onClick={clearProxy}>恢复系统代理</Button></div>
-        </div>
-      </Panel>
-      <Panel title={<><Router size={17} /> 生效检查</>} className="span-7">
-        <div className="proxy-checklist">
-          <div><span className="check-icon"><CheckCircle2 size={18} /></span><div><strong>链路范围可见</strong><p>{proxyMode === "reverse" ? `设备 loopback:${proxyPort || "…"} 经 ADB 到主机同端口；是否写系统代理由你单独选择。` : "设备直接访问你填写的局域网地址。"}</p></div></div>
-          <div><span className="pending-icon"><Clock3 size={18} /></span><div><strong>Burp 监听器</strong><p>应用前确认主机对应端口正在监听，且未暴露到不受信网络。</p></div></div>
-          <div><span className="pending-icon"><CircleDot size={18} /></span><div><strong>HTTPS 信任</strong><p>系统证书、用户证书与应用证书固定是不同边界，代理成功不代表 TLS 一定可解密。</p></div></div>
-        </div>
-        <div className="security-footnote"><AlertTriangle size={15} /><span>只拦截你拥有或明确获准测试的应用流量。</span></div>
-      </Panel>
-    </div>}
+    <div className="network-live-strip">
+      <div className="network-live-item">
+        <StatusDot status={!androidReady ? "muted" : liveProxyValue ? "warning" : "success"} />
+        <span>系统 http_proxy</span>
+        <strong>{!androidReady ? "未连接在线设备" : liveProxyLoading ? "读取中…" : liveProxyValue ? liveProxyValue : "直连（未代理）"}</strong>
+        {liveProxyValue && <button type="button" className="icon-button" title="复制当前代理地址" onClick={() => void copyEndpoint("系统代理", liveProxyValue)}><Copy size={13} /></button>}
+        {androidReady && <Button variant="ghost" icon={<RotateCcw size={13} />} disabled={busy || !liveProxyValue} onClick={clearProxy}>恢复直连</Button>}
+      </div>
+      <div className="network-live-item">
+        <StatusDot status={visibleMappings.length ? "success" : "muted"} />
+        <span>活跃 ADB 映射</span>
+        <strong>{visibleMappings.length} 条</strong>
+        {drozerMapping && <StatusBadge tone="purple">DROZER {drozerMapping.local}</StatusBadge>}
+      </div>
+    </div>
 
-    {tab === "mapping" && <div className="network-grid">
-      <Panel title={<><Plus size={17} /> 新建映射</>} className="span-4">
-        <div className="form-stack">
-          <div className="direction-picker"><button className={mappingDirection === "forward" ? "active" : ""} onClick={() => setMappingDirection("forward")}><ArrowDownToLine /><strong>Forward</strong><small>主机 → 设备</small></button><button className={mappingDirection === "reverse" ? "active" : ""} onClick={() => setMappingDirection("reverse")}><ArrowUpFromLine /><strong>Reverse</strong><small>设备 → 主机</small></button></div>
-          <Field label="目标设备"><div className="input-like">{androidReady ? activeDevice.name : "请选择在线 Android 设备"}</div></Field>
-          <div className="mapping-fields"><Field label={mappingDirection === "forward" ? "主机端口" : "设备端口"}><div className="prefix-input"><span>tcp:</span><input value={localPort} onChange={(event) => setLocalPort(event.target.value.replace(/\D/g, "").slice(0, 5))} /></div></Field><ArrowRight size={16} /><Field label={mappingDirection === "forward" ? "设备端口" : "主机端口"}><div className="prefix-input"><span>tcp:</span><input value={remotePort} onChange={(event) => setRemotePort(event.target.value.replace(/\D/g, "").slice(0, 5))} /></div></Field></div>
-          <div className="preset-row"><span>预设</span><button onClick={() => { setLocalPort("8080"); setRemotePort("8080"); }}>Burp</button><button onClick={() => { setLocalPort("9222"); setRemotePort("9222"); }}>WebView</button><button onClick={() => { setLocalPort("27042"); setRemotePort("27042"); }}>Frida</button></div>
-          <Button variant="primary" disabled={!androidReady || busy} onClick={createMapping}>创建映射</Button>
-        </div>
-      </Panel>
-      <Panel title="活跃映射" action={<button className="icon-button" aria-label="刷新映射" onClick={() => void refreshMappings()}><RefreshCw size={15} /></button>} className="span-8">
-        {visibleMappings.length ? <div className="mapping-list"><div className="mapping-head"><span>方向</span><span>监听端</span><span>目标端</span><span>状态</span><span /></div>{visibleMappings.map((mapping, index) => {
-          const hostAddr = mapping.local.startsWith("tcp:") ? `127.0.0.1:${mapping.local.slice(4)}` : mapping.local;
-          return <div className="mapping-row" key={mapping.id ?? `${mapping.direction}-${index}`}><span><StatusBadge tone="info">{mapping.direction.toUpperCase()}</StatusBadge></span><code>{mapping.local}</code><code>{mapping.remote}</code><span className="inline-icon"><StatusDot status="success" /> 活跃</span><span className="row-actions"><button type="button" className="icon-button" onClick={() => void copyEndpoint("监听地址", hostAddr)} title={`复制 ${hostAddr}`} aria-label={`复制 ${hostAddr}`}><Copy size={14} /></button><button type="button" className="icon-button danger-icon" onClick={() => removeMapping(mapping)} title="移除"><Trash2 size={15} /></button></span></div>;
-        })}</div> : <div className="quiet-state large"><Unplug size={25} /><strong>没有活跃映射</strong><span>映射只会创建在当前明确选择的 Android 设备上。</span></div>}
-      </Panel>
-    </div>}
+    <div className="network-grid">
+      <div className="span-5 network-left-stack">
+        <Panel title={<><Globe2 size={16} /> 抓包代理</>} action={matchingReverse && proxyMode === "reverse" ? <StatusBadge tone="success">REVERSE 活跃</StatusBadge> : undefined}>
+          <div className="form-stack compact-form">
+            <div className="proxy-mode-picker">
+              <button type="button" className={proxyMode === "reverse" ? "active" : ""} onClick={() => setProxyMode("reverse")}><Cable size={17} /><span><strong>USB 反向隧道</strong><small>推荐 · 无需同局域网</small></span></button>
+              <button type="button" className={proxyMode === "lan" ? "active" : ""} onClick={() => setProxyMode("lan")}><NetworkIcon size={17} /><span><strong>局域网直连</strong><small>设备直连本机 IP</small></span></button>
+            </div>
+
+            {proxyMode === "lan" && <div className="form-stack compact-form">
+              <Field label="本机监听 IP"><input value={proxyHost} onChange={(event) => setProxyHost(event.target.value)} placeholder="192.168.1.10" /></Field>
+              {!!localSubnets.length && <div className="preset-row">
+                <span>本机 IP</span>
+                {localSubnets.map((sub) => (
+                  <button type="button" key={sub.localIp} onClick={() => setProxyHost(sub.localIp)} title={sub.interfaceName}>{sub.localIp} ({sub.interfaceName})</button>
+                ))}
+              </div>}
+            </div>}
+
+            <Field label="抓包工具端口"><input value={proxyPort} onChange={(event) => setProxyPort(event.target.value.replace(/\D/g, "").slice(0, 5))} inputMode="numeric" placeholder="8080" /></Field>
+            <div className="preset-row">
+              <span>常用工具</span>
+              <button type="button" onClick={() => { setProxyPort("8080"); setWriteSystemProxy(true); }}>Burp 8080</button>
+              <button type="button" onClick={() => { setProxyPort("9000"); setWriteSystemProxy(false); }}>Reqable 9000</button>
+              <button type="button" onClick={() => { setProxyPort("8888"); setWriteSystemProxy(true); }}>Charles 8888</button>
+              <button type="button" onClick={() => { setProxyPort("8081"); setWriteSystemProxy(true); }}>mitm 8081</button>
+            </div>
+
+            {proxyMode === "reverse" && <label className="check-row">
+              <input type="checkbox" checked={writeSystemProxy} onChange={(event) => setWriteSystemProxy(event.target.checked)} />
+              <span>同时写入 Android 全局 `http_proxy`（Burp/Charles 勾选；Reqable 自管 VPN 可取消）</span>
+            </label>}
+
+            <div className="button-row proxy-actions">
+              <Button variant="primary" icon={busy ? <LoaderCircle className="spin" size={14} /> : proxyMode === "reverse" ? <Cable size={14} /> : <Globe2 size={14} />} disabled={!androidReady || busy} onClick={applyProxy}>
+                {proxyMode === "reverse" ? (writeSystemProxy ? "启用 Reverse + 系统代理" : "仅建 Reverse 隧道") : "写入局域网代理"}
+              </Button>
+              {matchingReverse && proxyMode === "reverse" && <Button variant="ghost" disabled={!androidReady || busy} onClick={() => removeMapping(matchingReverse)}>拆 Reverse</Button>}
+            </div>
+          </div>
+        </Panel>
+
+        <Panel title={<><Plus size={16} /> 新建端口映射</>}>
+          <div className="form-stack compact-form">
+            <div className="direction-picker">
+              <button type="button" className={mappingDirection === "forward" ? "active" : ""} onClick={() => setMappingDirection("forward")}><ArrowDownToLine /><strong>Forward</strong><small>本机 → 设备服务</small></button>
+              <button type="button" className={mappingDirection === "reverse" ? "active" : ""} onClick={() => setMappingDirection("reverse")}><ArrowUpFromLine /><strong>Reverse</strong><small>设备 → 本机服务</small></button>
+            </div>
+            <div className="mapping-fields">
+              <Field label={mappingDirection === "forward" ? "本机端口" : "设备端口"}><div className="prefix-input"><span>tcp:</span><input value={localPort} onChange={(event) => setLocalPort(event.target.value.replace(/\D/g, "").slice(0, 5))} inputMode="numeric" /></div></Field>
+              <ArrowRight size={15} />
+              <Field label={mappingDirection === "forward" ? "设备端口" : "本机端口"}><div className="prefix-input"><span>tcp:</span><input value={remotePort} onChange={(event) => setRemotePort(event.target.value.replace(/\D/g, "").slice(0, 5))} inputMode="numeric" /></div></Field>
+            </div>
+            <div className="preset-row">
+              <span>逆向预设</span>
+              {MAPPING_PRESETS.map((preset) => (
+                <button type="button" key={preset.label} onClick={() => { setMappingDirection(preset.direction); setLocalPort(preset.local); setRemotePort(preset.remote); }}>{preset.label}</button>
+              ))}
+            </div>
+            <Button variant="primary" icon={<Plus size={14} />} disabled={!androidReady || busy} onClick={createMapping}>创建映射</Button>
+          </div>
+        </Panel>
+      </div>
+
+      <div className="span-7 network-left-stack">
+        <Panel title="活跃 ADB 端口映射" action={<div className="panel-action-cluster">
+          {visibleMappings.length > 0 && <Button className="panel-copy-button" variant="ghost" icon={<Trash2 size={12} />} disabled={busy} onClick={clearAllMappings}>清空全部</Button>}
+          <button type="button" className="icon-button" aria-label="刷新映射" onClick={() => void refreshMappings()}><RefreshCw size={14} /></button>
+        </div>}>
+          {visibleMappings.length ? <div className="mapping-list">
+            <div className="mapping-head"><span>方向</span><span>监听端</span><span>目标端</span><span>状态</span><span /></div>
+            {visibleMappings.map((mapping, index) => {
+              const hostAddr = mapping.local.startsWith("tcp:") ? `127.0.0.1:${mapping.local.slice(4)}` : mapping.local;
+              return <div className="mapping-row" key={mapping.id ?? `${mapping.direction}-${index}`}>
+                <span><StatusBadge tone={mapping.direction === "forward" ? "info" : "purple"}>{mapping.direction.toUpperCase()}</StatusBadge></span>
+                <code>{mapping.local}</code>
+                <code>{mapping.remote}</code>
+                <span className="inline-icon"><StatusDot status="success" /> 活跃</span>
+                <span className="row-actions">
+                  <button type="button" className="icon-button" onClick={() => void copyEndpoint("监听地址", hostAddr)} title={`复制 ${hostAddr}`} aria-label={`复制 ${hostAddr}`}><Copy size={14} /></button>
+                  <button type="button" className="icon-button danger-icon" disabled={busy} onClick={() => removeMapping(mapping)} title="移除"><Trash2 size={14} /></button>
+                </span>
+              </div>;
+            })}
+          </div> : <div className="quiet-state">
+            <Unplug size={24} />
+            <strong>暂无活跃端口映射</strong>
+            <span>启用 USB Reverse 抓包或新建映射后，这里会实时同步显示。</span>
+          </div>}
+
+          <div className="network-quick-snippets">
+            <div className="snippet-row">
+              <span>当前等效命令</span>
+              <code>{proxyMode === "reverse" ? `adb reverse tcp:${proxyPort || "8080"} tcp:${proxyPort || "8080"}` : `adb shell settings put global http_proxy ${proxyHost || "<本机IP>"}:${proxyPort || "8080"}`}</code>
+              <button type="button" className="icon-button" title="复制命令" onClick={() => void copyEndpoint("命令", proxyMode === "reverse" ? `adb reverse tcp:${proxyPort || "8080"} tcp:${proxyPort || "8080"}` : `adb shell settings put global http_proxy ${proxyHost || "127.0.0.1"}:${proxyPort || "8080"}`)}><Copy size={13} /></button>
+            </div>
+            {drozerMapping && <div className="snippet-row">
+              <span>Drozer 连接</span>
+              <code>drozer console connect --server 127.0.0.1:{drozerMapping.local.replace(/^tcp:/, "")}</code>
+              <button type="button" className="icon-button" title="复制 Drozer 命令" onClick={() => void copyEndpoint("Drozer 命令", `drozer console connect --server 127.0.0.1:${drozerMapping.local.replace(/^tcp:/, "")}`)}><Copy size={13} /></button>
+            </div>}
+          </div>
+        </Panel>
+
+        <Panel title={<><ShieldCheck size={16} /> 抓包排障自检与 CA 证书 (.0) 助手</>} action={<div className="panel-action-cluster">
+          <Button className="panel-copy-button" variant="ghost" icon={caBusy ? <LoaderCircle className="spin" size={12} /> : <FileKey2 size={12} />} disabled={caBusy} onClick={() => void selectCaCert()}>计算 CA 哈希 (.0)</Button>
+          <Button className="panel-copy-button" variant="primary" icon={healthBusy ? <LoaderCircle className="spin" size={12} /> : <ShieldCheck size={12} />} disabled={!androidReady || healthBusy} onClick={() => void runCaptureHealthCheck()}>一键抓包自检</Button>
+        </div>}>
+          <div className="ca-health-body">
+            {captureHealth ? <>
+              <div className="capture-health-grid">
+                <div><StatusDot status={captureHealth.hostPortListening ? "success" : "error"} /><span>本机 :{captureHealth.proxyPort}</span><strong>{captureHealth.hostPortListening ? "监听中" : "未监听"}</strong></div>
+                <div><StatusDot status={captureHealth.reverseActive ? "success" : "muted"} /><span>ADB Reverse</span><strong>{captureHealth.reverseActive ? "已打通" : "未建"}</strong></div>
+                <div><StatusDot status={captureHealth.userCaFiles.length ? "success" : "warning"} /><span>用户 CA</span><strong>{captureHealth.userCaFiles.length} 个</strong></div>
+                <div><StatusDot status={captureHealth.apexConscryptPresent ? "warning" : "info"} /><span>系统 CA</span><strong>{captureHealth.systemCaCount} 个{captureHealth.apexConscryptPresent ? " · APEX" : ""}</strong></div>
+              </div>
+              <ul className="capture-diag-list">
+                {captureHealth.diagnosis.map((line) => <li key={line}>{line}</li>)}
+              </ul>
+            </> : <div className="ca-empty-hint">点击“一键抓包自检”自动核查本机端口监听、ADB Reverse、全局代理、用户/系统 CA 与 Android 14+ APEX 证书状态；也可导入 Burp / Charles / Reqable 的 .der/.pem 证书免 OpenSSL 自动算 `.0` 哈希名并推送手机。</div>}
+
+            {caCert && <div className="ca-cert-card">
+              <div>
+                <strong>{caCert.info.recommendedFilename}</strong>
+                <small>{caCert.info.subject ?? caCert.info.fileName}{caCert.info.pemConverted ? " · DER→PEM 自动转换" : ""}</small>
+                {caCert.info.sha256 && <code>SHA-256: {caCert.info.sha256}</code>}
+              </div>
+              <div className="row-actions">
+                <button type="button" className="icon-button" title="复制哈希文件名" onClick={() => void copyEndpoint("证书哈希文件名", caCert.info.recommendedFilename)}><Copy size={13} /></button>
+                <Button variant="primary" icon={caBusy ? <LoaderCircle className="spin" size={12} /> : <Upload size={12} />} disabled={!androidReady || caBusy} onClick={() => void pushCaCert()}>推送到手机</Button>
+              </div>
+            </div>}
+          </div>
+        </Panel>
+      </div>
+    </div>
   </div>;
 }
 
@@ -398,12 +591,12 @@ function IosNetworkWorkspace({ device, iosSession, tools = [], onOpenIosFiles, n
       <Panel className="span-4" title={<><Plus size={17} /> 新建 iOS 隧道</>}>
         <div className="form-stack ios-tunnel-form">
           <div className="ios-tunnel-transport">
-            <button className={transport === "iproxy" ? "active" : ""} disabled={!usbDevice} onClick={() => chooseTransport("iproxy")}><Usb size={18} /><span><strong>USB 直连隧道</strong><small>无需 SSH · 本机访问设备</small></span></button>
-            <button className={transport === "ssh" ? "active" : ""} onClick={() => chooseTransport("ssh")}><KeyRound size={18} /><span><strong>SSH 隧道</strong><small>支持两个方向</small></span></button>
+            <button type="button" className={transport === "iproxy" ? "active" : ""} disabled={!usbDevice} onClick={() => chooseTransport("iproxy")}><Usb size={18} /><span><strong>USB 直连隧道</strong><small>无需 SSH · 本机访问设备</small></span></button>
+            <button type="button" className={transport === "ssh" ? "active" : ""} onClick={() => chooseTransport("ssh")}><KeyRound size={18} /><span><strong>SSH 隧道</strong><small>支持两个方向</small></span></button>
           </div>
-          <div className="direction-picker"><button className={direction === "hostToDevice" ? "active" : ""} onClick={() => chooseDirection("hostToDevice")}><ArrowDownToLine /><strong>本机访问 iPhone</strong><small>PC → 设备服务</small></button><button className={direction === "deviceToHost" ? "active" : ""} onClick={() => chooseDirection("deviceToHost")}><ArrowUpFromLine /><strong>iPhone 访问本机</strong><small>设备 → PC 服务</small></button></div>
+          <div className="direction-picker"><button type="button" className={direction === "hostToDevice" ? "active" : ""} onClick={() => chooseDirection("hostToDevice")}><ArrowDownToLine /><strong>本机访问 iPhone</strong><small>PC → 设备服务</small></button><button type="button" className={direction === "deviceToHost" ? "active" : ""} onClick={() => chooseDirection("deviceToHost")}><ArrowUpFromLine /><strong>iPhone 访问本机</strong><small>设备 → PC 服务</small></button></div>
           <div className="mapping-fields"><Field label="本机端口"><div className="prefix-input"><span>tcp:</span><input value={hostPort} onChange={(event) => setHostPort(event.target.value.replace(/\D/g, "").slice(0, 5))} inputMode="numeric" /></div></Field><ArrowRight size={16} /><Field label="iPhone 端口"><div className="prefix-input"><span>tcp:</span><input value={devicePort} onChange={(event) => setDevicePort(event.target.value.replace(/\D/g, "").slice(0, 5))} inputMode="numeric" /></div></Field></div>
-          <div className="preset-row"><span>预设</span><button onClick={() => applyPreset(2222, 22, "iproxy")}>SSH</button><button onClick={() => applyPreset(27042, 27042)}>Frida</button><button onClick={() => applyPreset(8080, 8080)}>HTTP 8080</button><button onClick={() => applyPreset(1234, 1234)}>调试端口</button></div>
+          <div className="preset-row"><span>预设</span><button type="button" onClick={() => applyPreset(2222, 22, "iproxy")}>SSH</button><button type="button" onClick={() => applyPreset(27042, 27042)}>Frida</button><button type="button" onClick={() => applyPreset(8080, 8080)}>HTTP 8080</button><button type="button" onClick={() => applyPreset(1234, 1234)}>调试端口</button></div>
           <div className="ios-tunnel-preview"><StatusDot status={transportReady ? "success" : "warning"} /><code>{preview}</code><small>{transport === "iproxy" ? "USB 直连仅支持本机访问 iPhone" : direction === "hostToDevice" ? "SSH -L · 本地转发" : "SSH -R · 远程转发"}</small></div>
           {!usbTunnelReady && transport === "iproxy" && <InlineNotice tone="warning" title="USB 工具未就绪">重新安装或在设置中重新检测随包 go-ios 工具。</InlineNotice>}
           {!sshReady && transport === "ssh" && <InlineNotice tone="warning" title="需要已验证的 SSH 会话">连接一次后即可复用当前账号和认证，不需要再次输入命令。 <button className="text-button" onClick={onOpenIosFiles}>连接 SSH</button></InlineNotice>}

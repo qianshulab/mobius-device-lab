@@ -1,6 +1,6 @@
 import SparkMD5 from "spark-md5";
 import type { SelectedPackageFile } from "./dialog";
-import type { AndroidAppAction, AndroidAppOperationResult, AndroidScreenRecordingSession, AndroidScreenStream, CreateIosPortTunnelRequest, Device, FridaServerResult, InstalledApp, IosAppCapabilities, IosAppExportResult, IosDeviceAction, IosDeviceActionConfirmation, IosDeviceActionResult, IosDiagnosticKind, IosDiagnosticResult, IosFridaServerResult, IosHostDiagnosticKind, IosHostDiagnosticResult, IosInstalledApp, IosPackageInstallResult, IosPackageInstallerId, IosPortTunnel, IosScreenCapability, IosSshConnectionTest, IosSshSession, IosSshSessionRequest, MediaCaptureResult, OperationResult, PackageAnalysis, PackagePermission, PackageTransferResult, PortMapping, RemoteFile, ScanResult, ScreenFrame, ToolchainConfiguration, ToolHealth } from "../types";
+import type { AndroidAppAction, AndroidAppOperationResult, AndroidAttackSurface, AndroidCaptureHealth, AndroidComponentTestRequest, AndroidDrozerEnvironment, AndroidForegroundInfo, AndroidFridaEnvironment, AndroidScreenRecordingSession, AndroidScreenStream, AndroidSecurityAuditReport, CaCertInfo, CreateIosPortTunnelRequest, Device, FridaServerResult, HarmonyInstalledApp, InstalledApp, IosAppCapabilities, IosAppExportResult, IosDeviceAction, IosDeviceActionConfirmation, IosDeviceActionResult, IosDiagnosticKind, IosDiagnosticResult, IosFridaServerResult, IosHostDiagnosticKind, IosHostDiagnosticResult, IosInstalledApp, IosPackageInstallResult, IosPackageInstallerId, IosPortTunnel, IosScreenCapability, IosSshConnectionTest, IosSshSession, IosSshSessionRequest, LocalSubnetInfo, MediaCaptureResult, OperationResult, PackageAnalysis, PackagePermission, PackageTransferResult, PortMapping, RemoteFile, SandboxFilePreview, SandboxListing, ScanResult, ScreenFrame, ToolchainConfiguration, ToolHealth } from "../types";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -114,6 +114,9 @@ interface WirePackageAnalysis {
   signature?: PackageAnalysis["signature"];
   configs?: PackageAnalysis["configs"];
   components?: PackageAnalysis["components"];
+  binarySecurity?: PackageAnalysis["binarySecurity"];
+  frameworks?: PackageAnalysis["frameworks"];
+  staticClues?: PackageAnalysis["staticClues"];
   protection?: PackageAnalysis["protection"];
   warnings: string[];
 }
@@ -181,6 +184,9 @@ function normalizePackage(raw: WirePackageAnalysis): PackageAnalysis {
     permissions: normalizePermissions(raw),
     configs: raw.configs ?? [],
     components: raw.components ?? [],
+    binarySecurity: raw.binarySecurity ?? [],
+    frameworks: raw.frameworks ?? [],
+    staticClues: raw.staticClues,
     signature: raw.signature,
     iconDataUrl: raw.icon ? `data:${raw.icon.mimeType};base64,${raw.icon.dataBase64}` : undefined,
     warnings: raw.warnings,
@@ -322,7 +328,7 @@ export const api = {
     call<AndroidAppOperationResult>("clear_android_app_data", { request: { serial, packageName } }, () => mockAndroidAppAction(serial, packageName, "clearData", "Android 应用数据已清除")),
   uninstallAndroidApp: (serial: string, packageName: string) =>
     call<AndroidAppOperationResult>("uninstall_android_app", { request: { serial, packageName } }, () => mockAndroidAppAction(serial, packageName, "uninstall", "Android 应用已卸载")),
-  installPackage: (serial: string, platform: "android" | "ios", path: string) =>
+  installPackage: (serial: string, platform: "android" | "ios" | "harmony", path: string) =>
     call<PackageTransferResult>("install_mobile_package", { request: { serial, platform, path } }, () => ({ ...ok(`已安装 ${path.split(/[\\/]/).pop()}`), files: [path] })),
   exportAndroidPackage: async (serial: string, packageName: string, destination: string) => {
     if (!isTauri()) return call<PackageTransferResult>("export_android_package", undefined, () => ({ ...ok(`已导出 ${packageName}`), files: [`${destination}/${packageName}/base.apk`] }));
@@ -552,6 +558,157 @@ export const api = {
     const durationSeconds = session ? Math.max(1, Math.floor((Date.now() - session.startedAtMs) / 1000)) : 1;
     return { ...ok("录屏已停止并保存"), savedPath: `${session?.destinationDirectory ?? "."}/mobius-recording.mp4`, durationSeconds, sizeBytes: 4821942, warnings: [] };
   }),
+  localSubnets: () => call<LocalSubnetInfo[]>("list_local_subnets", undefined, () => [
+    { cidr: "192.168.1.0/24", interfaceName: "Wi-Fi", localIp: "192.168.1.18", primary: true },
+  ]),
+  androidForegroundPackage: (serial: string) => call<AndroidForegroundInfo>("get_android_foreground_package", { serial }, () => ({
+    packageName: "com.example.lab",
+    activityName: "com.example.lab/com.example.lab.MainActivity",
+  })),
+  inspectAndroidAttackSurface: (serial: string, packageName: string) => call<AndroidAttackSurface>("inspect_android_attack_surface", { serial, packageName }, () => ({
+    packageName,
+    versionName: "2.4.0",
+    versionCode: "240",
+    uid: "10248",
+    minSdk: "24",
+    targetSdk: "34",
+    codePath: `/data/app/${packageName}`,
+    dataDir: `/data/user/0/${packageName}`,
+    debuggable: true,
+    allowBackup: true,
+    usesCleartextTraffic: true,
+    testOnly: false,
+    systemApp: false,
+    exportedActivities: 2,
+    exportedServices: 0,
+    exportedReceivers: 1,
+    exportedProviders: 1,
+    unprotectedExported: 3,
+    components: [
+      { kind: "activity", name: `${packageName}/${packageName}.WebBridgeActivity`, exported: true, actions: ["android.intent.action.VIEW"], schemes: ["lab://open"], categories: ["android.intent.category.BROWSABLE"] },
+      { kind: "provider", name: `${packageName}/${packageName}.NotesProvider`, exported: true, authorities: `${packageName}.notes`, actions: [], schemes: [], categories: [] },
+    ],
+    requestedPermissions: ["android.permission.INTERNET"],
+    grantedPermissions: ["android.permission.INTERNET"],
+    warnings: [],
+  })),
+  testAndroidComponent: (request: AndroidComponentTestRequest) => call<OperationResult>("test_android_component", { request }, () => ({
+    ...ok("组件测试命令已执行（预览模式）"),
+    stdout: request.kind === "providerQuery" ? "Row: 0 _id=1, title=demo" : `Starting: Intent { cmp=${request.component ?? "(implicit)"} }\nStatus: ok`,
+  })),
+  probeAndroidFridaEnv: (serial: string) => call<AndroidFridaEnvironment>("probe_android_frida_environment", { serial }, () => ({
+    serial,
+    deviceAbi: "arm64-v8a",
+    recommendedFridaArch: "android-arm64",
+    selinux: "Permissive",
+    rooted: true,
+    hostFridaVersion: "16.5.9",
+    hostFridaPsAvailable: true,
+    hostObjectionVersion: "1.11.0",
+    runningServers: [],
+    port27042Listening: false,
+    warnings: [],
+  })),
+  probeAndroidDrozerEnv: (serial: string) => call<AndroidDrozerEnvironment>("probe_android_drozer_environment", { serial }, () => ({
+    serial,
+    deviceConnected: true,
+    adbAuditReady: true,
+    agentInstalled: false,
+    agentRunning: false,
+    agentPortListening: false,
+    forwardActive: false,
+    statusSummary: "内置免 Agent 审计已就绪（直接基于 ADB dumpsys/am/content，无需安装 Drozer Agent 即可执行全面审计与组件测试）。",
+  })),
+  runAndroidSecurityAudit: (serial: string, packageName: string, probeProviders = true) => call<AndroidSecurityAuditReport>("run_android_app_security_audit", { serial, packageName, probeProviders }, () => ({
+    baseline: {
+      auditedAt: new Date().toISOString(),
+      serial,
+      model: "Pixel 8 Lab",
+      androidVersion: "14",
+      securityPatch: "2026-08-05",
+      abi: "arm64-v8a",
+      selinux: "Enforcing",
+      rooted: true,
+      apkSigningVersion: "v2 (APK Signature Scheme v2)",
+    },
+    attackSurface: {
+      packageName,
+      versionName: "2.4.0",
+      versionCode: "240",
+      uid: "10248",
+      minSdk: "24",
+      targetSdk: "34",
+      codePath: `/data/app/${packageName}`,
+      dataDir: `/data/user/0/${packageName}`,
+      debuggable: false,
+      allowBackup: true,
+      usesCleartextTraffic: true,
+      testOnly: false,
+      systemApp: false,
+      exportedActivities: 2,
+      exportedServices: 0,
+      exportedReceivers: 1,
+      exportedProviders: 1,
+      unprotectedExported: 3,
+      components: [],
+      requestedPermissions: ["android.permission.INTERNET"],
+      grantedPermissions: ["android.permission.INTERNET"],
+      warnings: [],
+    },
+    highCount: 0,
+    mediumCount: 3,
+    lowCount: 0,
+    passCount: 6,
+    infoCount: 1,
+    checks: [],
+    providerProbes: [],
+  })),
+  listAndroidSandbox: (serial: string, packageName: string) => call<SandboxListing>("list_android_app_sandbox", { serial, packageName }, () => ({
+    packageName,
+    accessMode: "root",
+    entries: [
+      { relativePath: "shared_prefs/auth.xml", name: "auth.xml", kind: "file", permissions: "-rw-rw-r--", sizeBytes: 420, worldReadable: true, worldWritable: false },
+      { relativePath: "databases/app.db", name: "app.db", kind: "file", permissions: "-rw-rw----", sizeBytes: 16384, worldReadable: false, worldWritable: false },
+    ],
+    worldAccessibleCount: 1,
+    warnings: [],
+  })),
+  readAndroidSandboxFile: (serial: string, packageName: string, relativePath: string) => call<SandboxFilePreview>("read_android_sandbox_file", { serial, packageName, relativePath }, () => ({
+    packageName,
+    relativePath,
+    accessMode: "root",
+    content: "<map>\n  <string name=\"access_token\">preview_token</string>\n</map>",
+    truncated: false,
+    sensitiveHits: ["L2: <string name=\"access_token\">preview_token</string>"],
+  })),
+  inspectAndroidCaptureHealth: (serial: string, proxyPort: number) => call<AndroidCaptureHealth>("inspect_android_capture_health", { serial, proxyPort }, () => ({
+    serial,
+    proxyPort,
+    hostPortListening: true,
+    reverseActive: true,
+    httpProxy: `127.0.0.1:${proxyPort}`,
+    systemCaCount: 142,
+    apexConscryptPresent: true,
+    userCaFiles: ["9a5ba575.0"],
+    selinux: "Enforcing",
+    rooted: true,
+    diagnosis: [`本机抓包端口 127.0.0.1:${proxyPort} 正在监听。`, `ADB Reverse tcp:${proxyPort} 隧道已打通。`],
+  })),
+  inspectCaCertFile: (localPath: string) => call<CaCertInfo>("inspect_ca_cert_file", { localPath }, () => ({
+    fileName: localPath.split(/[\\/]/).pop() ?? "cacert.der",
+    subjectHashOld: "9a5ba575",
+    recommendedFilename: "9a5ba575.0",
+    subject: "CN=PortSwigger CA, O=PortSwigger",
+    sha256: "AA:BB:CC:DD",
+    pemConverted: true,
+  })),
+  pushAndroidCaCert: (serial: string, localPath: string) => call<OperationResult>("push_android_ca_cert", { serial, localPath }, () => ok("证书已推送至 /sdcard/Download/9a5ba575.0")),
+  listHarmonyInstalledApps: (connectKey: string) => call<HarmonyInstalledApp[]>("list_harmony_installed_apps", { connectKey }, () => [
+    { bundleName: "com.huawei.hmos.settings" },
+    { bundleName: "com.example.harmony.demo" },
+  ]),
+  runHarmonyShell: (connectKey: string, command: string) => call<OperationResult>("run_harmony_shell", { connectKey, command }, () => ({ ...ok("HarmonyOS 命令完成"), stdout: `[harmony] ${command}` })),
+  captureHarmonyHilog: (connectKey: string, maxLines = 200) => call<OperationResult>("capture_harmony_hilog", { connectKey, maxLines }, () => ({ ...ok("hilog 采集完成"), stdout: "12-11 18:00:00.123  1024  1024 I A00000/Demo: HarmonyOS hilog preview" })),
 };
 
 export const runningInDesktop = isTauri;

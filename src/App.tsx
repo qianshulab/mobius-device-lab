@@ -1,5 +1,5 @@
 import { Activity, AppWindow, Camera, Cable, ChevronDown, CircleStop, Command, FolderSync, HelpCircle, KeyRound, LoaderCircle, Menu, Minus, MonitorSmartphone, Network, PanelLeftClose, Play, RefreshCw, Search, Settings as SettingsIcon, Smartphone, Sparkles, Square, TerminalSquare, Trash2, Wifi, Wrench, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import packageMetadata from "../package.json";
 import { api } from "./lib/api";
@@ -8,12 +8,15 @@ import { commandKey, isMacPlatform, shortTime } from "./lib/format";
 import type { ActivityItem, AppSettings, Device, FridaServerResult, IosFridaServerResult, IosSshSession, PageKey, ToastMessage, ToolchainConfiguration, ToolHealth } from "./types";
 import { Button, DeviceIdentity, Field, InlineNotice, Modal, StatusBadge, StatusDot, ToastStack } from "./components/Ui";
 import Devices from "./pages/Devices";
-import NetworkPage from "./pages/Network";
-import FilesPage from "./pages/Files";
-import AppsPage from "./pages/Apps";
-import DebugPage, { type DebugView } from "./pages/Debug";
-import DeviceConnect from "./pages/DeviceConnect";
-import SettingsPage, { type SettingsGroup } from "./pages/Settings";
+import type { DebugView } from "./pages/Debug";
+import type { SettingsGroup } from "./pages/Settings";
+
+const NetworkPage = lazy(() => import("./pages/Network"));
+const FilesPage = lazy(() => import("./pages/Files"));
+const AppsPage = lazy(() => import("./pages/Apps"));
+const DebugPage = lazy(() => import("./pages/Debug"));
+const DeviceConnect = lazy(() => import("./pages/DeviceConnect"));
+const SettingsPage = lazy(() => import("./pages/Settings"));
 
 const navigation: Array<{ id: PageKey; label: string; icon: typeof MonitorSmartphone; shortcut: string }> = [
   { id: "devices", label: "工作台", icon: MonitorSmartphone, shortcut: "1" },
@@ -561,7 +564,7 @@ export default function App() {
     {deviceIntent !== "list" && <DeviceConnect key={deviceIntent} overlay initialMode={deviceIntent === "ios" ? "legacy" : deviceIntent} initialPlatform={deviceIntent === "ios" ? "ios" : "android"} defaultCidr={settings.scanCidr} defaultPorts={settings.scanPort} onBack={() => setDeviceIntent("list")} onRefreshDevices={refresh} onRegisterIosEndpoint={registerIosEndpoint} notify={notify} record={record} />}
   </>;
   else if (page === "network") content = <NetworkPage key={networkIntent} initialTab={networkIntent} activeDevice={activeDevice} defaultProxyHost={settings.proxyHost} defaultProxyPort={settings.proxyPort} iosSession={activeIosSshSession} tools={tools} onOpenIosFiles={() => navigate("files")} onOpenToolSettings={() => { setSettingsGroup("toolchain"); navigate("settings"); }} notify={notify} record={record} />;
-  else if (page === "apps") content = <AppsPage key={appsIntent} initialView={appsIntent} activeDevice={activeDevice} iosSshReady={!!activeIosSshSession?.jailbreakConfirmed} iosSession={activeIosSshSession} defaultExportDirectory={settings.appExportDirectory} notify={notify} record={record} />;
+  else if (page === "apps") content = <AppsPage key={appsIntent} initialView={appsIntent} activeDevice={activeDevice} iosSshReady={!!activeIosSshSession?.jailbreakConfirmed} iosSession={activeIosSshSession} defaultExportDirectory={settings.appExportDirectory} onAuditAndroidPackage={(pkg) => openDebug("audit", pkg)} notify={notify} record={record} />;
   else if (page === "files") content = <FilesPage activeDevice={activeDevice} iosSession={activeIosSshSession} onIosSessionChange={(session) => activeDevice && updateIosSshSession(activeDevice.id, session)} notify={notify} record={record} />;
   else if (page === "debug") content = <DebugPage key={`${debugIntent}-${consoleSeed}`} initialView={debugIntent} initialCommand={consoleSeed} activeDevice={activeDevice} androidFridaResult={activeAndroidFridaResult} onAndroidFridaResultChange={(result) => { if (!activeDevice) return; setAndroidFridaResults((current) => { const next = { ...current }; if (result) next[activeDevice.id] = result; else delete next[activeDevice.id]; return next; }); }} iosSession={activeIosSshSession} iosFridaResult={activeIosFridaResult} onIosFridaResultChange={(result) => { if (!activeDevice) return; setIosFridaResults((current) => { const next = { ...current }; if (result) next[activeDevice.id] = result; else delete next[activeDevice.id]; return next; }); }} onOpenIosFiles={() => navigate("files")} onRefresh={refresh} onAction={quickAction} notify={notify} record={record} />;
   else content = <SettingsPage settings={settings} tools={tools} group={settingsGroup} onGroupChange={setSettingsGroup} onRefreshTools={refresh} onSave={(next) => { void (async () => { try { await api.configureToolchain(configuredToolchain(next)); setSettings(next); localStorage.setItem("mobius.settings", JSON.stringify(next)); document.body.classList.toggle("compact", next.compactMode); await refresh(); notify("success", "设置与工具链已保存"); } catch (error) { notify("error", "工具链配置无效", error instanceof Error ? error.message : String(error)); } })(); }} />;
@@ -631,7 +634,7 @@ export default function App() {
                     onFocus={() => setDevicePickerIndex(index)}
                     onClick={() => selectDeviceFromPicker(device)}
                   >
-                    <span className="device-picker-identity"><DeviceIdentity device={device} compact /><small>{device.platform === "android" ? "Android" : "iOS"} · {locator}</small></span>
+                    <span className="device-picker-identity"><DeviceIdentity device={device} compact /><small>{device.platform === "android" ? "Android" : device.platform === "harmony" ? "HarmonyOS" : "iOS"} · {locator}</small></span>
                     <span className="device-picker-state"><span><StatusDot status={device.state === "online" ? "success" : device.state === "connecting" ? "running" : device.state === "registered" || device.state === "unauthorized" ? "warning" : "muted"} />{stateLabel}</span><i aria-hidden="true">{isSelected ? "✓" : ""}</i></span>
                   </button>;
                 })}
@@ -641,16 +644,20 @@ export default function App() {
           </div>
           <div className="context-divider" />
           <div className="context-state"><StatusDot status={activeDevice.state === "online" ? "success" : "warning"} /><span>{activeDevice.state === "online" ? "已连接" : activeDevice.state === "registered" ? "已登记 · 待验证" : activeDevice.state}</span></div>
-          <StatusBadge tone={activeDevice.rooted || activeDevice.jailbroken || activeIosSshSession?.jailbreakConfirmed ? "purple" : "neutral"}>{activeDevice.rooted ? "ROOT" : activeDevice.jailbroken || activeIosSshSession?.jailbreakConfirmed ? "JAILBROKEN" : activeDevice.platform === "ios" ? activeIosSshSession?.connected ? "SSH" : "IOS" : "SHELL"}</StatusBadge>
-          <div className="context-actions">{activeDevice.platform === "android" ? <><Button variant="ghost" icon={<Wifi size={14} />} disabled={activeDevice.state !== "online"} onClick={() => setModal("proxy")}>代理</Button>{page !== "devices" && <Button variant="ghost" icon={<MonitorSmartphone size={14} />} disabled={activeDevice.state !== "online"} onClick={() => openDevices("list")}>屏幕</Button>}<Button variant="ghost" icon={<TerminalSquare size={14} />} disabled={activeDevice.state !== "online"} onClick={() => openDebug("shell")}>Shell</Button></> : <><Button variant="ghost" icon={<FolderSync size={14} />} onClick={() => navigate("files")}>{activeIosSshSession ? "文件" : "连接 SSH"}</Button><Button variant="ghost" icon={<Wrench size={14} />} onClick={() => openDebug("system")}>工具</Button></>}<Button variant="ghost" icon={<KeyRound size={14} />} disabled={activeDevice.platform === "android" ? activeDevice.state !== "online" : !activeIosSshSession?.jailbreakConfirmed} onClick={() => activeDevice.platform === "ios" ? openDebug("instrumentation") : setModal("frida")}>Frida</Button></div>
+          <StatusBadge tone={activeDevice.rooted || activeDevice.jailbroken || activeIosSshSession?.jailbreakConfirmed || activeDevice.platform === "harmony" ? "purple" : "neutral"}>{activeDevice.rooted ? "ROOT" : activeDevice.jailbroken || activeIosSshSession?.jailbreakConfirmed ? "JAILBROKEN" : activeDevice.platform === "harmony" ? "HDC" : activeDevice.platform === "ios" ? activeIosSshSession?.connected ? "SSH" : "IOS" : "SHELL"}</StatusBadge>
+          <div className="context-actions">{activeDevice.platform === "android" ? <><Button variant="ghost" icon={<Wifi size={14} />} disabled={activeDevice.state !== "online"} onClick={() => setModal("proxy")}>代理</Button>{page !== "devices" && <Button variant="ghost" icon={<MonitorSmartphone size={14} />} disabled={activeDevice.state !== "online"} onClick={() => openDevices("list")}>屏幕</Button>}<Button variant="ghost" icon={<TerminalSquare size={14} />} disabled={activeDevice.state !== "online"} onClick={() => openDebug("shell")}>Shell</Button></> : activeDevice.platform === "harmony" ? <><Button variant="ghost" icon={<AppWindow size={14} />} onClick={() => openApps("package")}>包解析/安装</Button><Button variant="ghost" icon={<TerminalSquare size={14} />} onClick={() => openDebug("system")}>hdc 调试</Button></> : <><Button variant="ghost" icon={<FolderSync size={14} />} onClick={() => navigate("files")}>{activeIosSshSession ? "文件" : "连接 SSH"}</Button><Button variant="ghost" icon={<Wrench size={14} />} onClick={() => openDebug("system")}>工具</Button></>}{activeDevice.platform !== "harmony" && <Button variant="ghost" icon={<KeyRound size={14} />} disabled={activeDevice.platform === "android" ? activeDevice.state !== "online" : !activeIosSshSession?.jailbreakConfirmed} onClick={() => activeDevice.platform === "ios" ? openDebug("instrumentation") : setModal("frida")}>Frida</Button>}</div>
         </> : <><div className="no-device"><StatusDot status="muted" /><span>没有已选择的设备</span></div><Button variant="primary" icon={<Cable size={14} />} onClick={() => openDevices("legacy")}>连接设备</Button></>}
       </section>
 
-      <main ref={mainContentRef} className="main-content">{content}</main>
+      <main ref={mainContentRef} className="main-content">
+        <Suspense fallback={<div className="page"><div className="system-result-loading"><LoaderCircle className="spin" size={18} />正在加载模块…</div></div>}>
+          {content}
+        </Suspense>
+      </main>
 
       <footer className="statusbar">
         <button className="statusbar-health" title={toolHealthTitle} onClick={() => { setSettingsGroup("toolchain"); navigate("settings"); }}><Wrench size={12} /><StatusDot status={toolHealthStatus} /><span>{toolHealthLabel}</span></button>
-        {activeDevice?.platform === "ios" ? <div><StatusDot status={activeIosSshSession?.connected ? "success" : "warning"} /><span>{activeIosSshSession?.connected ? `SSH ${activeIosSshSession.sshHost}:${activeIosSshSession.sshPort}` : "iOS SSH 待连接"}</span></div> : activeDevice ? <div><StatusDot status={activeDevice.state === "online" ? "success" : "warning"} /><span>{activeDevice.state === "online" ? "ADB 已连接" : "ADB 待连接"}</span></div> : null}
+        {activeDevice?.platform === "ios" ? <div><StatusDot status={activeIosSshSession?.connected ? "success" : "warning"} /><span>{activeIosSshSession?.connected ? `SSH ${activeIosSshSession.sshHost}:${activeIosSshSession.sshPort}` : "iOS SSH 待连接"}</span></div> : activeDevice?.platform === "harmony" ? <div><StatusDot status={activeDevice.state === "online" ? "success" : "warning"} /><span>{activeDevice.state === "online" ? "HDC 已连接" : "HDC 待连接"}</span></div> : activeDevice ? <div><StatusDot status={activeDevice.state === "online" ? "success" : "warning"} /><span>{activeDevice.state === "online" ? "ADB 已连接" : "ADB 待连接"}</span></div> : null}
         <div><Smartphone size={12} /><span>{presentedDevices.filter((device) => device.state === "online").length} 台在线</span></div>
         <button className="statusbar-tasks" onClick={() => setUtilityModal("activity")}><Activity size={12} /><span>{activities.length} 条活动</span></button>
       </footer>
@@ -779,6 +786,7 @@ function FridaDialog({ device, result, onResultChange, onClose, notify, record }
     if (selected) setPath(selected);
   };
   const start = async () => {
+    if (device.platform === "harmony") { notify("warning", "Frida 仅支持 Android / iOS 设备"); return; }
     const parsedDevicePort = Number(devicePort);
     const parsedHostPort = Number(hostPort);
     if (!parsedDevicePort || parsedDevicePort > 65535 || !parsedHostPort || parsedHostPort > 65535) { notify("warning", "请输入有效的设备端口与主机端口"); return; }

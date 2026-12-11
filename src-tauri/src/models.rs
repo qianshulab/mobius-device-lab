@@ -751,6 +751,12 @@ pub struct MobilePackageAnalysis {
     pub configs: Vec<PackageConfigItem>,
     #[serde(default)]
     pub components: Vec<PackageComponentInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binary_security: Vec<BinaryHardeningInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frameworks: Vec<FrameworkFingerprint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub static_clues: Option<StaticAssetScan>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protection: Option<PackageProtectionAnalysis>,
     pub warnings: Vec<String>,
@@ -1303,4 +1309,371 @@ pub struct IosDeviceActionResult {
     pub action: IosDeviceAction,
     pub message: String,
     pub accepted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSubnetInfo {
+    pub cidr: String,
+    pub interface_name: String,
+    pub local_ip: String,
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidForegroundInfo {
+    pub package_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidAuditComponent {
+    pub kind: String,
+    pub name: String,
+    pub exported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_permission: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_permission: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorities: Option<String>,
+    pub actions: Vec<String>,
+    pub schemes: Vec<String>,
+    pub categories: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidAttackSurface {
+    pub package_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_sdk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_sdk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_dir: Option<String>,
+    pub debuggable: bool,
+    pub allow_backup: bool,
+    pub uses_cleartext_traffic: bool,
+    pub test_only: bool,
+    pub system_app: bool,
+    pub exported_activities: usize,
+    pub exported_services: usize,
+    pub exported_receivers: usize,
+    pub exported_providers: usize,
+    pub unprotected_exported: usize,
+    pub components: Vec<AndroidAuditComponent>,
+    pub requested_permissions: Vec<String>,
+    pub granted_permissions: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AndroidComponentTestKind {
+    Activity,
+    Service,
+    Broadcast,
+    ProviderQuery,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AndroidIntentExtraKind {
+    String,
+    Int,
+    Bool,
+    Long,
+    Float,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AndroidIntentExtra {
+    pub kind: AndroidIntentExtraKind,
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AndroidComponentTestRequest {
+    pub serial: String,
+    pub kind: AndroidComponentTestKind,
+    #[serde(default)]
+    pub component: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub data_uri: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub extras: Vec<AndroidIntentExtra>,
+    #[serde(default)]
+    pub projection: Option<String>,
+    #[serde(default)]
+    pub where_clause: Option<String>,
+    #[serde(default)]
+    pub sort_order: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidFridaEnvironment {
+    pub serial: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_abi: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommended_frida_arch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selinux: Option<String>,
+    pub rooted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_frida_version: Option<String>,
+    pub host_frida_ps_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_objection_version: Option<String>,
+    pub running_servers: Vec<String>,
+    pub port27042_listening: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forwarded_host_port: Option<u16>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidDrozerEnvironment {
+    pub serial: String,
+    pub device_connected: bool,
+    pub adb_audit_ready: bool,
+    pub agent_installed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_package: Option<String>,
+    pub agent_running: bool,
+    pub agent_port_listening: bool,
+    pub forward_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward_host_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_drozer_cli: Option<String>,
+    pub status_summary: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AuditSeverity {
+    High,
+    Medium,
+    Low,
+    Info,
+    Pass,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityAuditCheck {
+    pub id: String,
+    pub category: String,
+    pub title: String,
+    pub severity: AuditSeverity,
+    pub summary: String,
+    pub evidence: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProbeResult {
+    pub authority: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
+    pub outcome: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEnvironmentBaseline {
+    pub audited_at: String,
+    pub serial: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub android_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub security_patch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abi: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selinux: Option<String>,
+    pub rooted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_proxy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apk_signing_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidSecurityAuditReport {
+    pub baseline: AuditEnvironmentBaseline,
+    pub attack_surface: AndroidAttackSurface,
+    pub high_count: usize,
+    pub medium_count: usize,
+    pub low_count: usize,
+    pub pass_count: usize,
+    pub info_count: usize,
+    pub checks: Vec<SecurityAuditCheck>,
+    pub provider_probes: Vec<ProviderProbeResult>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryHardeningInfo {
+    pub path: String,
+    pub format: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    pub size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pie: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relro: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nx: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canary: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fortify: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stripped: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arc: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encrypted: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameworkFingerprint {
+    pub name: String,
+    pub category: String,
+    pub confidence: String,
+    pub evidence: Vec<String>,
+    pub re_hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticUrlEntry {
+    pub url: String,
+    pub host: String,
+    pub scheme: String,
+    pub kind: String,
+    pub source_entry: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticSecretClue {
+    pub kind: String,
+    pub severity: String,
+    pub masked_value: String,
+    pub source_entry: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticAssetScan {
+    pub scanned_entries: usize,
+    pub scanned_bytes: u64,
+    pub truncated: bool,
+    pub urls: Vec<StaticUrlEntry>,
+    pub domains: Vec<String>,
+    pub secrets: Vec<StaticSecretClue>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaCertInfo {
+    pub file_name: String,
+    pub subject_hash_old: String,
+    pub recommended_filename: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    pub pem_converted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidCaptureHealth {
+    pub serial: String,
+    pub proxy_port: u16,
+    pub host_port_listening: bool,
+    pub reverse_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_proxy: Option<String>,
+    pub system_ca_count: usize,
+    pub apex_conscrypt_present: bool,
+    pub user_ca_files: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selinux: Option<String>,
+    pub rooted: bool,
+    pub diagnosis: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxEntry {
+    pub relative_path: String,
+    pub name: String,
+    pub kind: String,
+    pub permissions: String,
+    pub size_bytes: Option<u64>,
+    pub world_readable: bool,
+    pub world_writable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxListing {
+    pub package_name: String,
+    pub access_mode: String,
+    pub entries: Vec<SandboxEntry>,
+    pub world_accessible_count: usize,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxFilePreview {
+    pub package_name: String,
+    pub relative_path: String,
+    pub access_mode: String,
+    pub content: String,
+    pub truncated: bool,
+    pub sensitive_hits: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HarmonyInstalledApp {
+    pub bundle_name: String,
 }

@@ -1,4 +1,4 @@
-import { Activity, CheckCircle2, ChevronRight, CircleStop, Clipboard, Code2, Copy, Cpu, FileUp, Globe, KeyRound, Layers, Link2, LoaderCircle, Play, Power, RefreshCw, RotateCcw, ScrollText, Search, ShieldCheck, Smartphone, TerminalSquare, Trash2, Wrench, X } from "lucide-react";
+import { Activity, CheckCircle2, ChevronRight, CircleStop, Clipboard, Code2, Cpu, FileUp, Globe, KeyRound, Layers, Link2, LoaderCircle, Play, Power, RefreshCw, RotateCcw, ScrollText, Search, ShieldCheck, Smartphone, TerminalSquare, Trash2, Wrench, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { writeClipboardText } from "../lib/clipboard";
@@ -6,10 +6,13 @@ import { chooseBinaryFile } from "../lib/dialog";
 import { Button, EmptyState, InlineNotice, Modal, Panel, StatusBadge, StatusDot, Tabs } from "../components/Ui";
 import type { ActivityItem, Device, FridaServerResult, IosDeviceAction, IosDeviceActionConfirmation, IosDiagnosticKind, IosDiagnosticToolStatus, IosFridaServerResult, IosHostDiagnosticKind, IosSshSession, ToastMessage } from "../types";
 import ConsolePage from "./Console";
+import AndroidAuditWorkspace from "./AndroidAudit";
+import AndroidFridaPanel from "../components/AndroidFridaPanel";
+import HarmonyDebugPanel from "../components/HarmonyDebugPanel";
 
-export type DebugView = "instrumentation" | "system" | "shell";
+export type DebugView = "instrumentation" | "audit" | "system" | "shell";
 type IosToolSource = "host" | "ssh";
-type SystemBusyKey = "properties" | "processes" | "top-activity" | "network-proxy" | "security-env" | "reboot" | "ios-overview" | "ios-processes" | "ios-tools" | "ios-syslog" | "ios-respring" | "ios-reboot" | `ios-host-${IosHostDiagnosticKind}`;
+type SystemBusyKey = "properties" | "processes" | "top-activity" | "network-proxy" | "security-env" | "logcat" | "reboot" | "ios-overview" | "ios-processes" | "ios-tools" | "ios-syslog" | "ios-respring" | "ios-reboot" | `ios-host-${IosHostDiagnosticKind}`;
 
 interface DebugProps {
   activeDevice?: Device;
@@ -46,10 +49,12 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
     && activeDevice.connectionSource !== "manual"
     && !activeDevice.id.startsWith("ios-ssh:");
   const iosHostNetwork = iosHostReady && activeDevice.transport === "wifi";
-  const visibleView = activeDevice?.platform === "ios" && view === "shell" ? "system" : view;
+  const visibleView = (activeDevice?.platform === "ios" || activeDevice?.platform === "harmony") && (view === "shell" || view === "audit" || (activeDevice?.platform === "harmony" && view === "instrumentation")) ? "system" : view;
   const tabOptions: Array<{ id: DebugView; label: string }> = activeDevice?.platform === "ios"
     ? [{ id: "instrumentation", label: "Frida" }, { id: "system", label: "iOS 工具" }]
-    : [{ id: "instrumentation", label: "Frida" }, { id: "system", label: "系统与进程" }, { id: "shell", label: "Shell" }];
+    : activeDevice?.platform === "harmony"
+      ? [{ id: "system", label: "鸿蒙 hdc 调试" }]
+      : [{ id: "instrumentation", label: "Frida" }, { id: "audit", label: "安全审计 / Drozer" }, { id: "system", label: "系统与日志" }, { id: "shell", label: "Shell" }];
 
   useEffect(() => {
     if (activeDevice?.platform !== "ios") return;
@@ -66,7 +71,7 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
   }, [activeDevice?.id, iosSession?.sessionId, iosSession?.sshHost, iosSession?.sshPort, iosSession?.username, iosSession?.serverSystem]);
 
   useEffect(() => {
-    if (activeDevice?.platform === "ios" && view === "shell") setView("system");
+    if (activeDevice?.platform === "ios" && (view === "shell" || view === "audit")) setView("system");
   }, [activeDevice?.platform, view]);
 
   useEffect(() => {
@@ -78,7 +83,7 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
     return () => window.clearTimeout(timer);
   }, [iosActionConfirm]);
 
-  const runSystemAction = async (id: "properties" | "processes" | "top-activity" | "network-proxy" | "security-env" | "reboot", label: string, command: string) => {
+  const runSystemAction = async (id: "properties" | "processes" | "top-activity" | "network-proxy" | "security-env" | "logcat" | "reboot", label: string, command: string) => {
     if (!androidReady || !activeDevice || systemBusy) return;
     const target = activeDevice;
     const request = ++systemRequest.current;
@@ -257,15 +262,6 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
     }
   };
 
-  const copyQuickText = async (label: string, value: string) => {
-    try {
-      await writeClipboardText(value);
-      notify("success", `${label}已复制`, value);
-    } catch {
-      notify("warning", `无法复制${label}`, value);
-    }
-  };
-
   const clearSystemResult = () => {
     systemRequest.current += 1;
     setSystemResult(undefined);
@@ -298,26 +294,16 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
 
     {!activeDevice && visibleView !== "shell" && <Panel><EmptyState icon={<Smartphone size={29} />} title="请先选择设备" detail="调试操作始终绑定一台明确的目标设备；你仍可在设置中检查主机工具链。" /></Panel>}
 
-    {activeDevice?.platform === "android" && visibleView === "instrumentation" && <div className="debug-grid">
-      <Panel className="span-7" title={<><KeyRound size={17} /> Frida Server 管理</>}>
-        <div className="frida-profile-hero"><span className="quick-icon quick-purple"><KeyRound size={23} /></span><div><h2>版本化 Server 配置</h2><p>预置 16.1.4 与最新稳定版 17.17.0 配置槽；二进制始终由你从本机选择，不随应用分发。</p></div></div>
-        <div className="frida-profile-list"><div><StatusDot status="muted" /><span><strong>Frida 16.1.4</strong><small>兼容旧客户端与现有脚本环境</small></span><StatusBadge>用户文件</StatusBadge></div><div><StatusDot status="muted" /><span><strong>Frida 17.17.0</strong><small>最新稳定配置 · 2026-08-05</small></span><StatusBadge tone="purple">LATEST</StatusBadge></div><div><StatusDot status="muted" /><span><strong>自定义版本</strong><small>记录版本、ABI 与本地文件路径</small></span><StatusBadge>可新增</StatusBadge></div></div>
-        <Button variant="primary" icon={androidFridaResult?.active ? <KeyRound size={14} /> : <Play size={14} />} disabled={!rootedAndroid} onClick={() => onAction("frida")}>{androidFridaResult?.active ? "查看当前会话" : "选择配置并启动"}</Button>
-      </Panel>
-      <Panel className="span-5" title="当前会话资源">
-        <div className="resource-row"><div><StatusDot status={androidFridaResult?.active ? "running" : "muted"} /><span><strong>{androidFridaResult?.active ? `PID ${androidFridaResult.pid ?? "—"}` : "Server"}</strong><small>{androidFridaResult?.active ? `${androidFridaResult.listenAddress ?? "127.0.0.1"}:${androidFridaResult.hostPort ?? "—"} → 设备 ${androidFridaResult.devicePort ?? "—"}` : "尚未由 Mobius 启动"}</small></span></div><Button variant="ghost" icon={androidFridaBusy ? <LoaderCircle className="spin" size={14} /> : <CircleStop size={14} />} disabled={!androidFridaResult?.active || androidFridaBusy} onClick={() => void stopAndroidFrida()}>停止并清理</Button></div>
-        {androidFridaResult?.active && <>
-          <div className="debug-facts"><div><Code2 size={14} /><span><strong>{androidFridaResult.remotePath}</strong><small>设备端中性路径</small></span></div><div><Link2 size={14} /><span><strong>{androidFridaResult.mapping?.local ?? `tcp:${androidFridaResult.hostPort ?? "—"}`}</strong><small>ADB Forward → {androidFridaResult.mapping?.remote ?? `tcp:${androidFridaResult.devicePort ?? "—"}`}</small></span></div></div>
-          {androidFridaResult.hostPort && <div className="frida-quick-cmds">
-            <Button variant="ghost" icon={<Copy size={12} />} onClick={() => void copyQuickText("连接地址", `${androidFridaResult.listenAddress ?? "127.0.0.1"}:${androidFridaResult.hostPort}`)}>复制地址</Button>
-            <Button variant="ghost" icon={<TerminalSquare size={12} />} onClick={() => void copyQuickText("frida-ps 命令", `frida-ps -H ${androidFridaResult.listenAddress ?? "127.0.0.1"}:${androidFridaResult.hostPort} -ai`)}>复制 frida-ps</Button>
-            <Button variant="ghost" icon={<Code2 size={12} />} onClick={() => void copyQuickText("Frida 注入模板", `frida -H ${androidFridaResult.listenAddress ?? "127.0.0.1"}:${androidFridaResult.hostPort} -f <package>`)}>复制注入模板</Button>
-          </div>}
-        </>}
-        <div className="debug-policy"><Code2 size={17} /><div><strong>远端中性别名，可完整审计</strong><p>上传名不含工具关键字；界面仍显示真实路径、版本、PID、设备监听端口和主机转发端口。</p></div></div>
-        <div className="debug-policy"><KeyRound size={17} /><div><strong>精确进程归属</strong><p>停止前核验 PID、可执行路径和启动时间，退出应用时只清理由本会话创建的资源。</p></div></div>
-      </Panel>
-    </div>}
+    {activeDevice?.platform === "android" && visibleView === "instrumentation" && <AndroidFridaPanel
+      device={activeDevice}
+      rootedAndroid={rootedAndroid}
+      result={androidFridaResult}
+      busy={androidFridaBusy}
+      onOpenStartDialog={() => onAction("frida")}
+      onStop={() => void stopAndroidFrida()}
+      notify={notify}
+      record={record}
+    />}
 
     {activeDevice?.platform === "ios" && visibleView === "instrumentation" && <IosFridaWorkspace
       device={activeDevice}
@@ -329,7 +315,9 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
       record={record}
     />}
 
-    {activeDevice && visibleView === "system" && <div className="debug-grid">
+    {activeDevice?.platform === "harmony" && <HarmonyDebugPanel device={activeDevice} notify={notify} record={record} />}
+
+    {activeDevice && activeDevice.platform !== "harmony" && visibleView === "system" && <div className="debug-grid">
       <Panel className="span-4" title={<>{activeDevice.platform === "ios" ? <Wrench size={17} /> : <Cpu size={17} />} {activeDevice.platform === "ios" ? "iOS 工具" : "系统快捷操作"}</>}>
         {activeDevice.platform === "ios" && <div className="ios-diagnostic-connect">
           <Tabs value={iosToolSource} onChange={setIosToolSource} options={[{ id: "host", label: "主机 · go-ios" }, { id: "ssh", label: "越狱设备 · SSH" }]} />
@@ -341,6 +329,7 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
             <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("top-activity", "前台 Activity", "dumpsys activity top")}><span className="quick-icon quick-orange">{systemBusy === "top-activity" ? <LoaderCircle className="spin" size={19} /> : <Layers size={19} />}</span><span><strong>前台 Activity</strong><small>定位当前顶层页面、Task 与目标包名</small></span><ChevronRight size={15} /></button>
             <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("network-proxy", "代理与网络", "echo === HTTP_PROXY ===; settings get global http_proxy; echo === IPv4 ===; ip -o -4 addr show; echo === ROUTE ===; ip route")}><span className="quick-icon quick-purple">{systemBusy === "network-proxy" ? <LoaderCircle className="spin" size={19} /> : <Globe size={19} />}</span><span><strong>代理与网络</strong><small>全局 http_proxy、网卡 IPv4 与路由表</small></span><ChevronRight size={15} /></button>
             <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("security-env", "安全与证书环境", "echo === ID ===; id; echo === SELINUX ===; getenforce; echo === BUILD ===; getprop ro.debuggable; getprop ro.build.type; getprop ro.build.tags; echo === SYSTEM_CA_COUNT ===; ls /system/etc/security/cacerts 2>/dev/null | wc -l; echo === USER_CA ===; ls /data/misc/user/0/cacerts-added 2>/dev/null || true")}><span className="quick-icon quick-green">{systemBusy === "security-env" ? <LoaderCircle className="spin" size={19} /> : <ShieldCheck size={19} />}</span><span><strong>安全与证书环境</strong><small>UID、SELinux、debuggable 与系统/用户 CA</small></span><ChevronRight size={15} /></button>
+            <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("logcat", "Logcat 日志快照 (500行)", "logcat -d -v time -t 500")}><span className="quick-icon quick-orange">{systemBusy === "logcat" ? <LoaderCircle className="spin" size={19} /> : <ScrollText size={19} />}</span><span><strong>Logcat 日志快照</strong><small>抓取最近 500 行带时间戳日志，右侧按级别/关键字过滤</small></span><ChevronRight size={15} /></button>
             <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("properties", "系统属性", "getprop")}><span className="quick-icon quick-green">{systemBusy === "properties" ? <LoaderCircle className="spin" size={19} /> : <Cpu size={19} />}</span><span><strong>系统属性</strong><small>完整 getprop 键值对，可右侧按关键字过滤</small></span><ChevronRight size={15} /></button>
             <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("processes", "进程列表", "ps -A")}><span className="quick-icon quick-blue">{systemBusy === "processes" ? <LoaderCircle className="spin" size={19} /> : <Activity size={19} />}</span><span><strong>进程列表</strong><small>获取当前进程快照，支持按包名/PID 过滤</small></span><ChevronRight size={15} /></button>
             <button disabled={!androidReady || !!systemBusy} onClick={() => setRebootConfirm(true)}><span className="quick-icon quick-rose">{systemBusy === "reboot" ? <LoaderCircle className="spin" size={19} /> : <RotateCcw size={19} />}</span><span><strong>重启设备</strong><small>确认目标后直接发送重启命令</small></span><ChevronRight size={15} /></button>
@@ -390,6 +379,13 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
       {rebootConfirm && <Modal title="确认重启设备" subtitle={`${activeDevice.name} · ${activeDevice.id}`} onClose={() => setRebootConfirm(false)} footer={<><Button onClick={() => setRebootConfirm(false)}>取消</Button><Button variant="danger" icon={<RotateCcw size={14} />} onClick={() => { setRebootConfirm(false); void runSystemAction("reboot", "重启设备", "reboot"); }}>确认并重启</Button></>}><InlineNotice tone="danger" title="设备连接将暂时中断">Mobius 会直接向当前选中的 Android 设备发送重启命令；未保存的设备端工作可能丢失。</InlineNotice></Modal>}
       {iosActionConfirm && <Modal title={iosActionConfirm.action === "respring" ? "确认 Respring" : "确认重启 iPhone"} subtitle={`${iosActionConfirm.target.username}@${iosActionConfirm.target.sshHost}:${iosActionConfirm.target.sshPort}`} onClose={() => setIosActionConfirm(undefined)} footer={<><Button onClick={() => setIosActionConfirm(undefined)}>取消</Button><Button variant={iosActionConfirm.action === "reboot" ? "danger" : "primary"} icon={iosActionConfirm.action === "reboot" ? <Power size={14} /> : <RotateCcw size={14} />} onClick={() => { const confirmation = iosActionConfirm; setIosActionConfirm(undefined); void runIosAction(confirmation); }}>{iosActionConfirm.action === "reboot" ? "确认并重启" : "确认 Respring"}</Button></>}><div className="ios-action-target-confirm"><strong>实际 SSH 目标</strong><code>{iosActionConfirm.target.username}@{iosActionConfirm.target.sshHost}:{iosActionConfirm.target.sshPort}</code><small>{iosActionConfirm.target.serverSystem ?? "设备系统信息未返回"}</small><small>SSH 主机标识：{iosActionConfirm.target.hostKeyIdentity}</small><small>一次性确认在 {iosActionConfirm.expiresInSeconds} 秒后失效</small></div><InlineNotice tone={iosActionConfirm.action === "reboot" ? "danger" : "warning"} title={iosActionConfirm.action === "reboot" ? "SSH 连接将中断" : "SpringBoard 将短暂重载"}>{iosActionConfirm.action === "reboot" ? "设备重启后需要重新建立 SSH 会话；请先保存设备端工作。" : "仅调用固定的 sbreload 或 SpringBoard 重载动作。"}</InlineNotice></Modal>}
     </div>}
+
+    {activeDevice?.platform === "android" && visibleView === "audit" && <AndroidAuditWorkspace
+      activeDevice={activeDevice}
+      initialPackage={initialCommand}
+      notify={notify}
+      record={record}
+    />}
 
     {visibleView === "shell" && <div className="debug-console"><ConsolePage activeDevice={activeDevice} initialCommand={initialCommand} notify={notify} record={record} /></div>}
   </div>;

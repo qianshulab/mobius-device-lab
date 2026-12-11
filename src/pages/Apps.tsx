@@ -6,9 +6,11 @@ import type { SelectedPackageFile } from "../lib/dialog";
 import { api, runningInDesktop } from "../lib/api";
 import { writeClipboardText } from "../lib/clipboard";
 import { formatBytes } from "../lib/format";
+import PackageDeepInsights from "../components/PackageDeepInsights";
+import PackageDiffView from "../components/PackageDiffView";
 import type { ActivityItem, Device, InstalledApp, IosAppCapabilities, IosPackageInstallerId, IosSshSession, PackageAnalysis, PackageComponent, PackageConfigSeverity, PackageProtectionAnalysis, PackageProtectionCategory, PackageProtectionConfidence, ToastMessage } from "../types";
 
-type AppsView = "package" | "installed";
+type AppsView = "package" | "installed" | "diff";
 
 const appsPageCache: {
   view?: AppsView;
@@ -24,6 +26,7 @@ interface AppsProps {
   iosSession?: IosSshSession;
   defaultExportDirectory?: string;
   initialView?: AppsView;
+  onAuditAndroidPackage?: (packageName: string) => void;
   notify: (type: ToastMessage["type"], title: string, detail?: string) => void;
   record: (title: string, detail: string, status?: ActivityItem["status"]) => void;
 }
@@ -31,12 +34,12 @@ interface AppsProps {
 interface InstallPlan {
   deviceId: string;
   deviceName: string;
-  platform: "android" | "ios";
+  platform: "android" | "ios" | "harmony";
   packagePath: string;
   fileName: string;
   appName: string;
   packageName: string;
-  method: "android" | "usb" | "ssh";
+  method: "android" | "usb" | "ssh" | "hdc";
   iosSessionId?: string;
   iosInstallerId?: IosPackageInstallerId;
 }
@@ -138,7 +141,7 @@ function androidComponentProbeCommand(packageName: string, component: PackageCom
   return undefined;
 }
 
-export default function AppsPage({ activeDevice, iosSshReady = false, iosSession, defaultExportDirectory, initialView = "package", notify, record }: AppsProps) {
+export default function AppsPage({ activeDevice, iosSshReady = false, iosSession, defaultExportDirectory, initialView = "package", onAuditAndroidPackage, notify, record }: AppsProps) {
   const explicitViewChanged = appsPageCache.lastIntent !== undefined && appsPageCache.lastIntent !== initialView;
   const [view, setViewState] = useState<AppsView>(() => explicitViewChanged ? initialView : appsPageCache.view ?? initialView);
   const [analysis, setAnalysisState] = useState<PackageAnalysis | undefined>(() => appsPageCache.analysis);
@@ -306,11 +309,11 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
     return () => { disposed = true; unlisten?.(); };
   }, [analyzeSelection]);
 
-  const canInstall = !!analysis && !analyzing && !installing && !analysis.previewOnly && analysis.platform !== "harmony" && !!activeDevice && activeDevice.state === "online" && analysis.platform === activeDevice.platform && (analysis.platform === "android" || iosUsbInstallReady || iosSshInstallReady);
+  const canInstall = !!analysis && !analyzing && !installing && !analysis.previewOnly && !!activeDevice && activeDevice.state === "online" && analysis.platform === activeDevice.platform && (analysis.platform === "android" || analysis.platform === "harmony" || iosUsbInstallReady || iosSshInstallReady);
 
   const prepareInstall = () => {
-    if (!analysis || !activeDevice || !canInstall || analyzing || analysis.platform === "harmony") return;
-    const method = analysis.platform === "android" ? "android" : iosInstallMethod;
+    if (!analysis || !activeDevice || !canInstall || analyzing) return;
+    const method = analysis.platform === "android" ? "android" : analysis.platform === "harmony" ? "hdc" : iosInstallMethod;
     setInstallPlan({
       deviceId: activeDevice.id,
       deviceName: activeDevice.name,
@@ -578,27 +581,25 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
 
   const installBlockedReason = analysis?.previewOnly
     ? "浏览器预览只验证选择和摘要；请打开桌面应用完成真实解析与安装。"
-    : analysis?.platform === "harmony"
-      ? "鸿蒙应用包支持本地离线信息、签名与安全配置解析；暂未内置 hdc 安装通道。"
-      : !activeDevice
-        ? "选择在线设备后可安装。"
-        : analysis?.platform !== activeDevice.platform
-          ? "包格式与当前设备平台不匹配。"
-          : analysis?.platform === "ios" && iosCapabilitiesLoading && !iosUsbInstallReady
-            ? "正在自动探测设备端 IPA 安装能力…"
-            : analysis?.platform === "ios" && !iosUsbInstallReady && !iosRootReady
-              ? "局域网 iOS 请先在“文件”页建立 Root SSH 会话；USB iOS 也可直接使用 ideviceinstaller。"
-              : analysis?.platform === "ios" && !iosUsbInstallReady && !iosSshInstallReady
-                ? "测试机未检测到受支持的 appinst / IPA Installer Console；Mobius 不会自动安装设备工具。"
-                : "设备当前不在线。";
+    : !activeDevice
+      ? "选择在线设备后可安装（鸿蒙包需已连接 hdc 设备）。"
+      : analysis?.platform !== activeDevice.platform
+        ? "包格式与当前设备平台不匹配。"
+        : analysis?.platform === "ios" && iosCapabilitiesLoading && !iosUsbInstallReady
+          ? "正在自动探测设备端 IPA 安装能力…"
+          : analysis?.platform === "ios" && !iosUsbInstallReady && !iosRootReady
+            ? "局域网 iOS 请先在“文件”页建立 Root SSH 会话；USB iOS 也可直接使用 ideviceinstaller。"
+            : analysis?.platform === "ios" && !iosUsbInstallReady && !iosSshInstallReady
+              ? "测试机未检测到受支持的 appinst / IPA Installer Console；Mobius 不会自动安装设备工具。"
+              : "设备当前不在线。";
 
   return (
     <div className="page apps-page">
       <div className="page-heading">
-        <div><span className="eyebrow">APPLICATION WORKBENCH</span><h1>应用</h1><p>APK / IPA / 鸿蒙 HAP·HSP·APP 静态信息、签名证书、安全配置、导出组件与设备应用管理。</p></div>
+        <div><span className="eyebrow">APPLICATION WORKBENCH</span><h1>应用</h1><p>APK / IPA / 鸿蒙 HAP·HSP·APP 静态深度体检、checksec、框架指纹、URL 扫描、双包 Diff 与设备安装。</p></div>
         <Button variant="primary" icon={analyzing ? <LoaderCircle className="spin" size={15} /> : <PackageOpen size={15} />} disabled={analyzing || installing} onClick={chooseAndAnalyze}>{analyzing ? "正在解析…" : "选择 APK / IPA / HAP"}</Button>
       </div>
-      <Tabs value={view} onChange={setView} options={[{ id: "package", label: "本地包解析与安装" }, { id: "installed", label: "设备应用与导出" }]} />
+      <Tabs value={view} onChange={setView} options={[{ id: "package", label: "本地包深度解析" }, { id: "diff", label: "双包对比 (Diff)" }, { id: "installed", label: "设备应用与导出" }]} />
       {!runningInDesktop() && <InlineNotice tone="info" title="当前是浏览器界面预览">可以真实选择本机 APK/IPA/HAP，并计算文件摘要；完整清单、签名与配置解析只在 Mobius 桌面应用中执行。</InlineNotice>}
       {activeDevice?.platform === "ios" && iosRootReady && <div className="ios-app-capability-strip">
         <span><StatusBadge tone="success">ROOT SSH</StatusBadge> {iosSession?.mode === "usb" ? "USB 直连" : "LAN SSH"}</span>
@@ -701,6 +702,8 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
             })}</div> : <EmptyState icon={<AppWindow size={24} />} title="没有匹配的组件" detail={componentFilter === "exported" && exportedComponentCount === 0 ? "未检测到显式导出的组件；可切换到“全部”查看内部组件。" : "清除筛选词查看全部组件。"} />}
           </Panel>}
 
+          <PackageDeepInsights analysis={analysis} onCopy={copyValue} />
+
           <Panel title={<><ShieldCheck size={17} /> 权限与隐私声明</>} action={<div className="panel-action-cluster"><span className="panel-summary">{analysis.permissions.length} 项</span><Button className="panel-copy-button" variant="ghost" icon={<Copy size={13} />} disabled={!analysis.permissions.length} onClick={copyAllPermissions}>复制全部</Button></div>}>
             {analysis.permissions.length ? <div className="permission-list">{analysis.permissions.map((permission) => <div key={permission.name}><span className={`permission-risk risk-${permission.risk ?? "unknown"}`}><ShieldAlert size={15} /></span><div><strong>{permission.label ?? permission.name.split(".").pop()}</strong><code>{permission.name}</code>{permission.usageDescription && <p>{permission.usageDescription}</p>}</div><StatusBadge tone={riskTone(permission.risk)}>{permission.risk === "dangerous" ? "高关注" : permission.risk === "sensitive" ? "敏感" : "常规"}</StatusBadge></div>)}</div> : <EmptyState icon={<ShieldCheck size={25} />} title="未声明权限" detail="解析器没有从清单中发现权限或隐私用途说明。" />}
           </Panel>
@@ -713,6 +716,8 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
       </div> : <button className="package-dropzone" onClick={chooseAndAnalyze} onDragOver={(event) => event.preventDefault()} onDrop={dropPackage} disabled={analyzing}>
         <span><FileArchive size={34} /></span><h2>{analyzing ? "正在解析包结构、签名与安全配置…" : "点击选择，或拖入 APK / IPA / HAP / HSP / APP"}</h2><p>整个区域均可点击。本地离线解析 Android、iOS 与鸿蒙应用包的基础信息、签名指纹、allowBackup/debuggable 等安全配置、导出组件、权限与加固特征。</p><small>文件不会上传；桌面端只读取你明确选择的文件。</small>
       </button>)}
+
+      {view === "diff" && <PackageDiffView currentAnalysis={analysis} notify={notify} />}
 
       {view === "installed" && <Panel className="installed-apps-panel" title={<><Smartphone size={17} /> {activeDevice ? `${activeDevice.name} 的应用` : "设备应用"}</>} action={<Button variant="ghost" icon={<RefreshCw className={visibleInstalledLoading ? "spin" : ""} size={14} />} disabled={!installedReady || visibleInstalledLoading} onClick={loadInstalled}>刷新</Button>}>
         {!installedReady ? <EmptyState icon={<ArchiveRestore size={28} />} title={activeDevice?.platform === "ios" ? "请先连接 Root SSH" : "请选择在线设备"} detail={activeDevice?.platform === "ios" ? "验证 SSH 后会自动读取用户与系统 .app 清单，无需再输入命令。" : "读取和导出安装包需要明确的在线目标。"} /> : <>
@@ -727,6 +732,7 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
             return <div className="installed-row" key={app.packageName}><span><span className="mini-app-icon"><Box size={16} /></span><span><strong>{app.appName ?? app.packageName}</strong><code title={app.paths?.[0]}>{app.packageName}</code></span></span><span><strong>{app.versionName ?? "—"}</strong><small>Build {app.versionCode ?? "—"}</small></span><span><StatusBadge tone={app.debuggable ? "warning" : "neutral"}>{app.debuggable ? "DEBUGGABLE" : app.system ? "SYSTEM" : "USER"}</StatusBadge></span>{activeDevice?.platform === "android" ? <div className="installed-actions">
               <Button className="app-row-icon" variant="ghost" icon={<Copy size={14} />} disabled={rowBusy || androidMutationBusy} title={`复制 ${app.packageName}`} aria-label={`复制 ${app.packageName}`} onClick={() => void copyValue("包名", app.packageName)} />
               <Button className="app-row-icon" variant="ghost" icon={<KeyRound size={14} />} disabled={rowBusy || androidMutationBusy} title={`复制 Frida 启动命令：frida -U -f ${app.packageName}`} aria-label={`复制 ${app.packageName} 的 Frida 命令`} onClick={() => void copyValue("Frida 命令", `frida -U -f ${app.packageName}`)} />
+              {onAuditAndroidPackage && <Button className="app-row-icon" variant="ghost" icon={<ShieldAlert size={14} />} disabled={rowBusy || androidMutationBusy} title={`审计 ${app.packageName} 组件暴露面`} aria-label={`审计 ${app.packageName} 组件暴露面`} onClick={() => onAuditAndroidPackage(app.packageName)} />}
               <Button className="app-row-action" icon={androidActionBusy === `${targetKey}:launch` ? <LoaderCircle className="spin" size={14} /> : <Play size={14} />} disabled={!!androidActionBusy || androidMutationBusy} onClick={() => void runAndroidQuickAction(app, "launch")}>启动</Button>
               <Button className="app-row-action" icon={androidActionBusy === `${targetKey}:forceStop` ? <LoaderCircle className="spin" size={14} /> : <Square size={12} />} disabled={!!androidActionBusy || androidMutationBusy} onClick={() => void runAndroidQuickAction(app, "forceStop")}>停止</Button>
               <Button className="app-row-action" icon={exporting === app.packageName ? <LoaderCircle className="spin" size={14} /> : <FolderDown size={14} />} disabled={!!exporting || !!androidActionBusy || androidMutationBusy} onClick={() => void exportApp(app)}>导出 APK{(app.paths?.length ?? 0) > 1 ? " 组" : ""}</Button>

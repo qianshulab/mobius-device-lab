@@ -1,5 +1,5 @@
 export type PageKey = "devices" | "apps" | "files" | "network" | "debug" | "settings";
-export type DevicePlatform = "android" | "ios";
+export type DevicePlatform = "android" | "ios" | "harmony";
 export type DeviceState = "online" | "offline" | "unauthorized" | "connecting" | "registered";
 
 export interface Device {
@@ -226,6 +226,9 @@ export interface PackageAnalysis {
   permissions: PackagePermission[];
   configs?: PackageConfigItem[];
   components?: PackageComponent[];
+  binarySecurity?: BinaryHardeningInfo[];
+  frameworks?: FrameworkFingerprint[];
+  staticClues?: StaticAssetScan;
   signature?: PackageSignature;
   protection?: PackageProtectionAnalysis;
   iconDataUrl?: string;
@@ -508,6 +511,252 @@ export interface IosScreenCapability {
   message: string;
 }
 
+
+export interface LocalSubnetInfo {
+  cidr: string;
+  interfaceName: string;
+  localIp: string;
+  primary: boolean;
+}
+
+export interface AndroidForegroundInfo {
+  packageName: string;
+  activityName?: string;
+}
+
+export interface AndroidAuditComponent {
+  kind: "activity" | "service" | "receiver" | "provider" | string;
+  name: string;
+  exported: boolean;
+  permission?: string;
+  readPermission?: string;
+  writePermission?: string;
+  authorities?: string;
+  actions: string[];
+  schemes: string[];
+  categories: string[];
+}
+
+export interface AndroidAttackSurface {
+  packageName: string;
+  versionName?: string;
+  versionCode?: string;
+  uid?: string;
+  minSdk?: string;
+  targetSdk?: string;
+  codePath?: string;
+  dataDir?: string;
+  debuggable: boolean;
+  allowBackup: boolean;
+  usesCleartextTraffic: boolean;
+  testOnly: boolean;
+  systemApp: boolean;
+  exportedActivities: number;
+  exportedServices: number;
+  exportedReceivers: number;
+  exportedProviders: number;
+  unprotectedExported: number;
+  components: AndroidAuditComponent[];
+  requestedPermissions: string[];
+  grantedPermissions: string[];
+  warnings: string[];
+}
+
+export type AndroidComponentTestKind = "activity" | "service" | "broadcast" | "providerQuery";
+export type AndroidIntentExtraKind = "string" | "int" | "bool" | "long" | "float";
+
+export interface AndroidIntentExtra {
+  kind: AndroidIntentExtraKind;
+  key: string;
+  value: string;
+}
+
+export interface AndroidComponentTestRequest {
+  serial: string;
+  kind: AndroidComponentTestKind;
+  component?: string;
+  action?: string;
+  dataUri?: string;
+  category?: string;
+  extras: AndroidIntentExtra[];
+  projection?: string;
+  whereClause?: string;
+  sortOrder?: string;
+}
+
+export interface AndroidFridaEnvironment {
+  serial: string;
+  deviceAbi?: string;
+  recommendedFridaArch?: string;
+  selinux?: string;
+  rooted: boolean;
+  hostFridaVersion?: string;
+  hostFridaPsAvailable: boolean;
+  hostObjectionVersion?: string;
+  runningServers: string[];
+  port27042Listening: boolean;
+  forwardedHostPort?: number;
+  warnings: string[];
+}
+
+export interface AndroidDrozerEnvironment {
+  serial: string;
+  deviceConnected: boolean;
+  adbAuditReady: boolean;
+  agentInstalled: boolean;
+  agentPackage?: string;
+  agentRunning: boolean;
+  agentPortListening: boolean;
+  forwardActive: boolean;
+  forwardHostPort?: number;
+  hostDrozerCli?: string;
+  statusSummary: string;
+}
+
+export type AuditSeverity = "high" | "medium" | "low" | "info" | "pass";
+
+export interface SecurityAuditCheck {
+  id: string;
+  category: string;
+  title: string;
+  severity: AuditSeverity;
+  summary: string;
+  evidence: string[];
+  remediation?: string;
+}
+
+export interface ProviderProbeResult {
+  authority: string;
+  component?: string;
+  outcome: "blocked" | "accessible" | "empty_or_path_required" | "error" | string;
+  detail: string;
+}
+
+export interface AuditEnvironmentBaseline {
+  auditedAt: string;
+  serial: string;
+  model?: string;
+  androidVersion?: string;
+  securityPatch?: string;
+  abi?: string;
+  selinux?: string;
+  rooted: boolean;
+  httpProxy?: string;
+  apkSigningVersion?: string;
+}
+
+export interface AndroidSecurityAuditReport {
+  baseline: AuditEnvironmentBaseline;
+  attackSurface: AndroidAttackSurface;
+  highCount: number;
+  mediumCount: number;
+  lowCount: number;
+  passCount: number;
+  infoCount: number;
+  checks: SecurityAuditCheck[];
+  providerProbes: ProviderProbeResult[];
+}
+
+export interface BinaryHardeningInfo {
+  path: string;
+  format: string;
+  arch?: string;
+  sizeBytes: number;
+  pie?: boolean;
+  relro?: string;
+  nx?: boolean;
+  canary?: boolean;
+  fortify?: boolean;
+  stripped?: boolean;
+  arc?: boolean;
+  encrypted?: boolean;
+}
+
+export interface FrameworkFingerprint {
+  name: string;
+  category: string;
+  confidence: string;
+  evidence: string[];
+  reHint: string;
+}
+
+export interface StaticUrlEntry {
+  url: string;
+  host: string;
+  scheme: string;
+  kind: "bucket" | "internal" | "cleartext" | "https" | string;
+  sourceEntry: string;
+}
+
+export interface StaticSecretClue {
+  kind: string;
+  severity: "high" | "medium" | "low" | string;
+  maskedValue: string;
+  sourceEntry: string;
+}
+
+export interface StaticAssetScan {
+  scannedEntries: number;
+  scannedBytes: number;
+  truncated: boolean;
+  urls: StaticUrlEntry[];
+  domains: string[];
+  secrets: StaticSecretClue[];
+}
+
+export interface CaCertInfo {
+  fileName: string;
+  subjectHashOld: string;
+  recommendedFilename: string;
+  subject?: string;
+  sha256?: string;
+  pemConverted: boolean;
+}
+
+export interface AndroidCaptureHealth {
+  serial: string;
+  proxyPort: number;
+  hostPortListening: boolean;
+  reverseActive: boolean;
+  httpProxy?: string;
+  systemCaCount: number;
+  apexConscryptPresent: boolean;
+  userCaFiles: string[];
+  selinux?: string;
+  rooted: boolean;
+  diagnosis: string[];
+}
+
+export interface SandboxEntry {
+  relativePath: string;
+  name: string;
+  kind: "file" | "directory" | "link" | string;
+  permissions: string;
+  sizeBytes?: number;
+  worldReadable: boolean;
+  worldWritable: boolean;
+}
+
+export interface SandboxListing {
+  packageName: string;
+  accessMode: string;
+  entries: SandboxEntry[];
+  worldAccessibleCount: number;
+  warnings: string[];
+}
+
+export interface SandboxFilePreview {
+  packageName: string;
+  relativePath: string;
+  accessMode: string;
+  content: string;
+  truncated: boolean;
+  sensitiveHits: string[];
+}
+
+export interface HarmonyInstalledApp {
+  bundleName: string;
+}
 
 export interface ToastMessage {
   id: number;

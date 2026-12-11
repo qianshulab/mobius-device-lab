@@ -1,4 +1,8 @@
-use super::package_signature::{self, HapProfileSummary};
+use super::{
+    binary_security,
+    package_signature::{self, HapProfileSummary},
+    static_scanner,
+};
 use crate::models::{
     ApiError, MobilePackageAnalysis, MobilePlatform, PackageComponentInfo, PackageConfigItem,
     PackageConfigSeverity, PackageIcon,
@@ -237,6 +241,9 @@ fn analyze_harmony_app_pack(
         signature,
         configs: Vec::new(),
         components: Vec::new(),
+        binary_security: Vec::new(),
+        frameworks: Vec::new(),
+        static_clues: None,
         protection: None,
         warnings,
     })
@@ -378,6 +385,13 @@ fn analyze_hap_archive(
         warnings.push("未能识别鸿蒙应用的 bundleName。".into());
     }
 
+    let binary_security = binary_security::scan_archive_binaries(&mut archive, None);
+    let frameworks = static_scanner::fingerprint_archive_frameworks(&mut archive);
+    let static_clues = Some(static_scanner::scan_archive_static_assets(
+        &mut archive,
+        None,
+    ));
+
     Ok(MobilePackageAnalysis {
         platform: MobilePlatform::Harmony,
         package_format: Some(package_format),
@@ -402,6 +416,9 @@ fn analyze_hap_archive(
         signature: signature_extraction.map(|item| item.signature),
         configs,
         components: parsed.components,
+        binary_security,
+        frameworks,
+        static_clues,
         protection: None,
         warnings,
     })

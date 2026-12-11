@@ -1,4 +1,7 @@
-use super::{blocking_api, files::run_adb_shell, harmony_package, ios_native, package_signature};
+use super::{
+    binary_security, blocking_api, files::run_adb_shell, harmony_hdc, harmony_package, ios_native,
+    package_signature, static_scanner,
+};
 use crate::{
     models::{
         AnalyzeMobilePackageRequest, AndroidPackageExport, ApiError, ApiResult,
@@ -114,10 +117,7 @@ pub async fn install_mobile_package(
                 )
             }
             MobilePlatform::Harmony => {
-                return Err(ApiError::new(
-                    "harmony_install_unsupported",
-                    "HarmonyOS packages currently support offline static, signature, and security-config analysis; device installation via hdc is not bundled yet",
-                ));
+                return harmony_hdc::install_harmony_package_inner(&request.serial, &path);
             }
         };
         Ok(output.into_operation(message))
@@ -368,6 +368,16 @@ fn analyze_apk(
         metadata.package_name.as_deref(),
         metadata.target_sdk_version.as_deref(),
     );
+    let (binary_security, frameworks, static_clues) = File::open(&path)
+        .ok()
+        .and_then(|file| ZipArchive::new(file).ok())
+        .map(|mut archive| {
+            let bins = binary_security::scan_archive_binaries(&mut archive, None);
+            let fws = static_scanner::fingerprint_archive_frameworks(&mut archive);
+            let clues = static_scanner::scan_archive_static_assets(&mut archive, None);
+            (bins, fws, Some(clues))
+        })
+        .unwrap_or_else(|| (Vec::new(), Vec::new(), None));
     let protection = analyze_apk_protection(&path, Some(scanned_entries));
     let fallback_used = source != "aapt2";
     Ok(MobilePackageAnalysis {
@@ -394,6 +404,9 @@ fn analyze_apk(
         signature,
         configs: manifest_details.configs,
         components: manifest_details.components,
+        binary_security,
+        frameworks,
+        static_clues,
         protection: Some(protection),
         warnings,
     })
@@ -526,6 +539,13 @@ fn analyze_ipa(
     if package_name.is_none() {
         warnings.push("CFBundleIdentifier is missing from Info.plist".into());
     }
+    let binary_security =
+        binary_security::scan_archive_binaries(&mut archive, executable.as_deref());
+    let frameworks = static_scanner::fingerprint_archive_frameworks(&mut archive);
+    let static_clues = Some(static_scanner::scan_archive_static_assets(
+        &mut archive,
+        executable.as_deref(),
+    ));
     let (configs, components) = extract_ipa_configs_and_schemes(dictionary);
     Ok(MobilePackageAnalysis {
         platform: MobilePlatform::Ios,
@@ -551,6 +571,9 @@ fn analyze_ipa(
         signature: None,
         configs,
         components,
+        binary_security,
+        frameworks,
+        static_clues,
         protection: None,
         warnings,
     })

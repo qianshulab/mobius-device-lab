@@ -1,4 +1,4 @@
-use super::{blocking_api, ios_native};
+use super::{blocking_api, harmony_hdc, ios_native};
 use crate::{
     models::{
         AndroidDevice, ApiError, ApiResult, AppResult, Device, IosDevice, IosDeviceInfo,
@@ -26,10 +26,11 @@ struct AndroidDeviceProbe {
 #[tauri::command]
 pub async fn list_devices() -> ApiResult<Vec<Device>> {
     blocking_api(|| {
-        let (android_result, ios_result) = std::thread::scope(|scope| {
+        let (android_result, ios_result, harmony_result) = std::thread::scope(|scope| {
             let android_handle = scope
                 .spawn(|| list_android_devices_inner().map(|list| enrich_android_devices(&list)));
             let ios_handle = scope.spawn(list_ios_devices_inner);
+            let harmony_handle = scope.spawn(harmony_hdc::list_harmony_devices_inner);
             let android = android_handle.join().unwrap_or_else(|_| {
                 Err(ApiError::new(
                     "android_discovery_failed",
@@ -42,7 +43,12 @@ pub async fn list_devices() -> ApiResult<Vec<Device>> {
                     "iOS device discovery worker exited unexpectedly",
                 ))
             });
-            (android, ios)
+            let harmony = harmony_handle
+                .join()
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_default();
+            (android, ios, harmony)
         });
 
         let mut errors = Vec::new();
@@ -76,6 +82,7 @@ pub async fn list_devices() -> ApiResult<Vec<Device>> {
                 errors.push(format!("iOS: {}", error.message));
             }
         }
+        devices.extend(harmony_result);
         if devices.is_empty() && errors.len() == 2 {
             return Err(ApiError::new(
                 "device_tools_unavailable",

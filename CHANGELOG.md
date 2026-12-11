@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 — Three-platform deep static analysis, Drozer/MASVS audit, CA helper & HarmonyOS hdc
+
+- Added pure-Rust native binary hardening (`checksec`) analysis across Android/HarmonyOS ELF `.so` (`PIE`, `RELRO`, `NX`, `Canary`, `FORTIFY`, `Stripped`) and iOS Mach-O binaries (`PIE`, `ARC`, `NX`, `Canary`, and FairPlay `LC_ENCRYPTION_INFO_64` `cryptid` decryption status).
+- Added offline cross-platform framework & engine fingerprinting (Flutter, React Native/Hermes, Unity IL2CPP/Mono, Unreal Engine, HarmonyOS ArkTS `.abc`, uni-app/DCloud, Cordova/Capacitor, Xamarin/.NET MAUI, Cocos2d) plus bounded static URL/domain/bucket and masked hardcoded secret clue scanning for APK, IPA, and HAP/HSP/APP packages.
+- Added Dual-Package Diff (`双包对比`) in Apps to compare baseline vs. target builds across signature SHA-256 changes, permissions, exported components, security configurations, frameworks, native libraries, and discovered domains.
+- Added built-in agentless Android Security Audit & Drozer-style Component Workspace (`安全审计 / Drozer`): live device + external Drozer Agent (`com.withsecure.dz` / `com.mwr.dz`, port `31415`, forward, CLI) health strip, one-click foreground app audit, 12 OWASP MASVS / baseline automated checks (with read-only ContentProvider access-control verification) in a clean screenshot-ready view, visual Intent/ContentProvider tester (`am` / `content query`), and Root/`run-as` read-only sandbox inspector (`shared_prefs`, `databases`, `files` permissions & sensitive key highlighting).
+- Added Android Frida environment & version-matching probe (device ABI → recommended Frida arch, host `frida` / `objection` CLI version, external server & `27042` forward detection) and a target-app Frida/Objection command generator.
+- Redesigned Android Network into a single-screen proxy + port-mapping workbench with live `http_proxy` status, auto-detected host LAN IPs, Drozer `31415` preset, 5-point capture health self-check, and pure-Rust OpenSSL `subject_hash_old` (`.0`) CA certificate hash/push helper.
+- Added optional HarmonyOS real-device `hdc` integration (`hdc list targets` three-way parallel device discovery, `.hap`/`.hsp` install, `bm dump -a`, `hilog` snapshot, `param dump`, and `hdc shell`), enhanced ADB LAN device scan with local NIC/subnet chips & controllable auto-connect, categorized Shell presets with safe read-only pipeline support, and `React.lazy` route code splitting.
+
 ## 0.4.0 — HarmonyOS packages, signature/config analysis & RE workbench upgrades
 
 - Fixed macOS borderless window dragging by switching the titlebar to `data-tauri-drag-region="deep"`, excluding window control clusters from drag handling, preventing brand icon ghost-dragging, and adding titlebar double-click maximize support via `toggleMaximize()`.

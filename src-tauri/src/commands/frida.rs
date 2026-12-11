@@ -1,10 +1,10 @@
 use super::{blocking_api, files::run_adb_shell, ports};
 use crate::{
     models::{
-        ApiError, ApiResult, FridaPortMapping, FridaServerResult, MobilePlatform, PortDirection,
-        StartFridaRequest, UploadFridaRequest,
+        AndroidFridaEnvironment, ApiError, ApiResult, FridaPortMapping, FridaServerResult,
+        MobilePlatform, PortDirection, StartFridaRequest, UploadFridaRequest,
     },
-    runner::{run_checked, ProcessOutput},
+    runner::{run_checked, run_process, ProcessOutput},
     state::{AppState, ManagedFridaProcess},
     validation,
 };
@@ -744,6 +744,174 @@ fn validate_frida_binary(value: &str) -> Result<std::path::PathBuf, ApiError> {
             format!("Unable to resolve server binary path: {error}"),
         )
     })
+}
+
+#[tauri::command]
+pub async fn probe_android_frida_environment(serial: String) -> ApiResult<AndroidFridaEnvironment> {
+    blocking_api(move || {
+        validation::serial(&serial)?;
+        let (host_frida, host_frida_ps, host_objection, device_probe, forwards) =
+            thread::scope(|scope| {
+                let t_frida = scope.spawn(|| probe_host_cli_version("frida", &["--version"]));
+                let t_fps = scope.spawn(|| probe_host_cli_version("frida-ps", &["--version"]).is_some());
+                let t_obj = scope.spawn(|| probe_host_cli_version("objection", &["version"]));
+                let t_dev = scope.spawn(|| {
+                    let cmd = "printf 'ABI=%s\\n' \"$(getprop ro.product.cpu.abi 2>/dev/null)\"; \
+printf 'SELINUX=%s\\n' \"$(getenforce 2>/dev/null)\"; \
+printf 'UID=%s\\n' \"$(id -u 2>/dev/null)\"; \
+if [ -x /system/bin/su ] || [ -x /system/xbin/su ] || [ -x /sbin/su ] || command -v su >/dev/null 2>&1; then printf 'HAS_SU=1\\n'; else printf 'HAS_SU=0\\n'; fi; \
+printf '===PS===\\n'; ps -A 2>/dev/null || ps 2>/dev/null; \
+printf '===TCP===\\n'; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null";
+                    run_adb_shell(&serial, cmd, Duration::from_secs(8))
+                });
+                let t_fwd = scope.spawn(|| {
+                    run_process(
+                        "adb",
+                        &["-s".into(), serial.clone(), "forward".into(), "--list".into()],
+                        Duration::from_secs(5),
+                        &[],
+                    )
+                });
+                (
+                    t_frida.join().unwrap_or(None),
+                    t_fps.join().unwrap_or(false),
+                    t_obj.join().unwrap_or(None),
+                    t_dev.join().ok().and_then(|r| r.ok()),
+                    t_fwd.join().ok().and_then(|r| r.ok()),
+                )
+            });
+
+        let mut device_abi: Option<String> = None;
+        let mut selinux: Option<String> = None;
+        let mut rooted = false;
+        let mut running_servers: Vec<String> = Vec::new();
+        let mut port27042_listening = false;
+
+        if let Some(output) = device_probe {
+            let mut section = "meta";
+            for line in output.stdout.lines() {
+                let trimmed = line.trim();
+                if trimmed == "===PS===" {
+                    section = "ps";
+                    continue;
+                }
+                if trimmed == "===TCP===" {
+                    section = "tcp";
+                    continue;
+                }
+                match section {
+                    "meta" => {
+                        if let Some(val) = trimmed.strip_prefix("ABI=").map(str::trim).filter(|v| !v.is_empty()) {
+                            device_abi = Some(val.to_string());
+                        } else if let Some(val) = trimmed.strip_prefix("SELINUX=").map(str::trim).filter(|v| !v.is_empty()) {
+                            selinux = Some(val.to_string());
+                        } else if trimmed == "UID=0" || trimmed == "HAS_SU=1" {
+                            rooted = true;
+                        }
+                    }
+                    "ps" => {
+                        let lower = trimmed.to_ascii_lowercase();
+                        if lower.contains("frida-server")
+                            || lower.contains("mobius-agentd")
+                            || lower.contains("re.frida.server")
+                            || lower.contains("hluda-server")
+                        {
+                            let cols = trimmed.split_whitespace().collect::<Vec<_>>();
+                            if cols.len() >= 2 {
+                                let pid = cols.get(1).copied().unwrap_or("?");
+                                let name = cols.last().copied().unwrap_or("server");
+                                let entry = format!("PID {pid} · {name}");
+                                if !running_servers.contains(&entry) {
+                                    running_servers.push(entry);
+                                }
+                            }
+                        }
+                    }
+                    "tcp" => {
+                        // /proc/net/tcp columns: sl local_address rem_address st ...
+                        // Port 27042 = 0x69A2, LISTEN state = 0A
+                        let cols = trimmed.split_whitespace().collect::<Vec<_>>();
+                        if cols.len() >= 4 && cols[3] == "0A" {
+                            if let Some((_, hex_port)) = cols[1].split_once(':') {
+                                if hex_port.eq_ignore_ascii_case("69A2") {
+                                    port27042_listening = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut forwarded_host_port: Option<u16> = None;
+        if let Some(fwd) = forwards {
+            for line in fwd.stdout.lines() {
+                let cols = line.split_whitespace().collect::<Vec<_>>();
+                if cols.len() >= 3 && cols[0] == serial && cols[2] == "tcp:27042" {
+                    if let Some(port_str) = cols[1].strip_prefix("tcp:") {
+                        if let Ok(port) = port_str.parse::<u16>() {
+                            forwarded_host_port = Some(port);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let recommended_frida_arch = device_abi.as_deref().map(map_abi_to_frida_arch);
+        let mut warnings = Vec::new();
+        if !rooted {
+            warnings.push("当前设备未检测到 Root / su，无法直接启动设备端 Frida Server。".into());
+        }
+        if host_frida.is_none() {
+            warnings.push("本机 PATH 未检测到 frida CLI，请确认已安装 frida-tools 并保持大版本与设备端 Server 一致。".into());
+        }
+        if !running_servers.is_empty() && forwarded_host_port.is_none() {
+            warnings.push("检测到设备端已有 Frida Server 在运行，但尚未建立到 27042 的 ADB Forward 端口转发。".into());
+        }
+
+        Ok(AndroidFridaEnvironment {
+            serial,
+            device_abi,
+            recommended_frida_arch,
+            selinux,
+            rooted,
+            host_frida_version: host_frida,
+            host_frida_ps_available: host_frida_ps,
+            host_objection_version: host_objection,
+            running_servers,
+            port27042_listening,
+            forwarded_host_port,
+            warnings,
+        })
+    })
+    .await
+}
+
+fn map_abi_to_frida_arch(abi: &str) -> String {
+    match abi.trim() {
+        "arm64-v8a" => "android-arm64".into(),
+        "armeabi-v7a" | "armeabi" => "android-arm".into(),
+        "x86_64" => "android-x86_64".into(),
+        "x86" => "android-x86".into(),
+        other => format!("android-{other}"),
+    }
+}
+
+fn probe_host_cli_version(program: &str, args: &[&str]) -> Option<String> {
+    let owned_args = args.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    let output = run_process(program, &owned_args, Duration::from_secs(3), &[]).ok()?;
+    if output.exit_code != Some(0) || output.timed_out {
+        return None;
+    }
+    let line = output
+        .stdout
+        .lines()
+        .chain(output.stderr.lines())
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(line.chars().take(64).collect())
 }
 
 fn join_output(left: String, right: String) -> String {

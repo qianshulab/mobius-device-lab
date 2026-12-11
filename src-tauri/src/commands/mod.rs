@@ -1,7 +1,11 @@
 mod android_apps;
+mod android_audit;
+mod binary_security;
+mod ca_helper;
 mod devices;
 mod files;
 mod frida;
+mod harmony_hdc;
 mod harmony_package;
 mod ios_apps;
 mod ios_diagnostics;
@@ -16,12 +20,16 @@ mod package_signature;
 mod packages;
 mod ports;
 mod scrcpy;
+mod static_scanner;
 mod tools;
 
 pub use android_apps::*;
+pub use android_audit::*;
+pub use ca_helper::*;
 pub use devices::*;
 pub use files::*;
 pub use frida::*;
+pub use harmony_hdc::*;
 pub use ios_apps::*;
 pub use ios_diagnostics::*;
 pub use ios_frida::*;

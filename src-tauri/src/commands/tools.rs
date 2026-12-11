@@ -82,6 +82,14 @@ const TOOL_SPECS: &[ToolSpec] = &[
         required: true,
         install_hint: "The restricted Mobius SFTP transfer helper is included with the application. Reinstall Mobius, or select a reviewed compatible client.",
     },
+    ToolSpec {
+        id: "hdc",
+        name: "HarmonyOS Device Connector (hdc)",
+        version_args: Some(&["-v"]),
+        purpose: "Optional HarmonyOS device discovery, HAP installation, bm app list, hilog and shell",
+        required: false,
+        install_hint: "Install DevEco Studio / OpenHarmony Command Line Tools and ensure hdc is on PATH when testing real HarmonyOS devices.",
+    },
 ];
 
 #[tauri::command]

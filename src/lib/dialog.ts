@@ -83,3 +83,15 @@ export async function chooseDirectory(title: string): Promise<string | null> {
   const selected = await open({ multiple: false, directory: true, title });
   return typeof selected === "string" ? selected : null;
 }
+
+export async function chooseCertificateFile(): Promise<string | null> {
+  if (!isDesktop()) return "/Users/demo/Downloads/cacert.der";
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    title: "选择抓包 CA 证书 (.pem / .cer / .crt / .der)",
+    filters: [{ name: "X.509 证书", extensions: ["pem", "cer", "crt", "der"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}

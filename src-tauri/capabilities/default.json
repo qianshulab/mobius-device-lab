@@ -19,6 +19,7 @@
     "allow-run-ios-host-diagnostic",
     "allow-adb-connect",
     "allow-adb-pair",
+    "allow-list-local-subnets",
     "allow-scan-adb-subnet",
     "allow-list-port-mappings",
     "allow-create-port-mapping",
@@ -47,6 +48,7 @@
     "allow-upload-frida-server",
     "allow-start-frida-server",
     "allow-stop-frida-server",
+    "allow-probe-android-frida-environment",
     "allow-start-ios-ssh-session",
     "allow-test-ios-ssh-connection",
     "allow-list-ios-ssh-files",
@@ -72,6 +74,19 @@
     "allow-launch-android-app",
     "allow-force-stop-android-app",
     "allow-clear-android-app-data",
-    "allow-uninstall-android-app"
+    "allow-uninstall-android-app",
+    "allow-get-android-foreground-package",
+    "allow-inspect-android-attack-surface",
+    "allow-test-android-component",
+    "allow-probe-android-drozer-environment",
+    "allow-run-android-app-security-audit",
+    "allow-list-android-app-sandbox",
+    "allow-read-android-sandbox-file",
+    "allow-inspect-android-capture-health",
+    "allow-inspect-ca-cert-file",
+    "allow-push-android-ca-cert",
+    "allow-list-harmony-installed-apps",
+    "allow-run-harmony-shell",
+    "allow-capture-harmony-hilog"
   ]
 }
