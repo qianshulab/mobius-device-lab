@@ -264,14 +264,14 @@ export default function DeviceConnect({ initialMode, initialPlatform = "android"
     <Tabs value={mode} onChange={changeMode} options={[{ id: "legacy", label: "自动发现（默认）" }, { id: "pair", label: "无线配对" }, { id: "manual", label: "手动地址" }]} />
     <div className="network-grid">
       <Panel className="span-5" title={<>{mode === "legacy" ? <Search size={17} /> : mode === "pair" ? <ShieldCheck size={17} /> : <Cable size={17} />} {mode === "legacy" ? "扫描并自动连接" : mode === "pair" ? "Android 无线调试配对" : "连接已知端点"}</>}>
-        {mode !== "legacy" ? <div className="form-stack">
+        {mode !== "legacy" ? <form className="form-stack" onSubmit={(event) => { event.preventDefault(); if (!busy && address.trim() && (mode !== "pair" || pairCode.length === 6)) void connect(); }}>
           <InlineNotice tone="info" title={mode === "pair" ? "用于 Android 11+ 无线调试" : "仅在自动发现不可用时使用"}>{mode === "pair" ? "在开发者选项中打开“使用配对码配对设备”，输入屏幕当前显示的 IP、配对端口和六位码。" : "输入已知设备地址；只填 IP 会自动补充 5555 端口。"}</InlineNotice>
           <Field label={mode === "pair" ? "配对地址" : "设备地址"} hint={mode === "pair" ? "配对完成后，设备可能使用另一个连接端口；刷新列表即可发现。" : "只填 IP 时自动使用 5555；也可填 IP:端口。"}><input autoFocus value={address} onChange={(event) => setAddress(event.target.value)} placeholder={mode === "pair" ? "192.168.1.42:37123" : "192.168.1.42"} /></Field>
           {mode === "manual" && recentAddresses.length > 0 && <div className="recent-endpoints" aria-label="最近连接"><span>最近</span>{recentAddresses.map((endpoint) => <button type="button" key={endpoint} onClick={() => setAddress(endpoint)}>{endpoint}</button>)}</div>}
           {mode === "pair" && <Field label="六位配对码"><input value={pairCode} onChange={(event) => setPairCode(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="123456" inputMode="numeric" autoComplete="one-time-code" /></Field>}
           {formError && <InlineNotice tone="danger" title="连接没有完成">{formError}</InlineNotice>}
-          <Button variant="primary" icon={busy ? <LoaderCircle className="spin" size={15} /> : <Link2 size={15} />} disabled={busy || !address.trim() || (mode === "pair" && pairCode.length !== 6)} onClick={connect}>{mode === "pair" ? "配对并刷新" : "连接并刷新"}</Button>
-        </div> : <div className="auto-discovery">
+          <Button type="submit" variant="primary" icon={busy ? <LoaderCircle className="spin" size={15} /> : <Link2 size={15} />} disabled={busy || !address.trim() || (mode === "pair" && pairCode.length !== 6)}>{mode === "pair" ? "配对并刷新" : "连接并刷新"}</Button>
+        </form> : <div className="auto-discovery">
           <div className={`auto-discovery-hero phase-${discoveryPhase}`}>
             <div className="radar">{busy ? <LoaderCircle className="spin" size={24} /> : <Wifi size={24} />}<span /></div>
             <div>
@@ -304,15 +304,15 @@ export default function DeviceConnect({ initialMode, initialPlatform = "android"
     </div>
     </> : <div className="network-grid">
       <Panel className="span-5" title={<><RadioTower size={17} /> 登记局域网 SSH 端点</>}>
-        <div className="form-stack">
+        <form className="form-stack" onSubmit={(event) => { event.preventDefault(); if (iosHost.trim() && iosPort) registerIos(); }}>
           <InlineNotice tone="info" title="适用于未被 USB 自动识别的设备">这里只保存显示名称、私网 IP 和端口。登记后进入“文件”页会自动尝试默认 root/alpine，也可改用私钥。</InlineNotice>
           <Field label="设备显示名称"><input autoFocus value={iosName} onChange={(event) => setIosName(event.target.value)} placeholder="测试 iPhone" maxLength={80} /></Field>
           <div className="field-row">
             <Field label="设备私网 IP" hint="仅接受明确的私网或本机回环 IPv4。"><input value={iosHost} onChange={(event) => setIosHost(event.target.value.replace(/[^\d.]/g, "").slice(0, 15))} placeholder="192.168.1.42" inputMode="decimal" /></Field>
             <Field label="SSH 端口"><input value={iosPort} onChange={(event) => setIosPort(event.target.value.replace(/\D/g, "").slice(0, 5))} placeholder="22" inputMode="numeric" /></Field>
           </div>
-          <Button variant="primary" icon={<Link2 size={15} />} disabled={!iosHost.trim() || !iosPort} onClick={registerIos}>登记并连接文件</Button>
-        </div>
+          <Button type="submit" variant="primary" icon={<Link2 size={15} />} disabled={!iosHost.trim() || !iosPort}>登记并连接文件</Button>
+        </form>
       </Panel>
       <Panel className="span-7" title="下一步：安全认证">
         <div className="connection-guide">

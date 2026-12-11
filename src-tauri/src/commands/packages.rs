@@ -1,11 +1,12 @@
-use super::{blocking_api, files::run_adb_shell, ios_native};
+use super::{blocking_api, files::run_adb_shell, harmony_package, ios_native, package_signature};
 use crate::{
     models::{
         AnalyzeMobilePackageRequest, AndroidPackageExport, ApiError, ApiResult,
         ExportAndroidPackageRequest, ExportedAndroidFile, InstallMobilePackageRequest,
-        InstalledApp, MobilePackageAnalysis, MobilePlatform, OperationResult, PackageIcon,
-        PackageProtectionAnalysis, PackageProtectionCategory, PackageProtectionConfidence,
-        PackageProtectionFinding, PackageProtectionStatus,
+        InstalledApp, MobilePackageAnalysis, MobilePlatform, OperationResult, PackageComponentInfo,
+        PackageConfigItem, PackageConfigSeverity, PackageIcon, PackageProtectionAnalysis,
+        PackageProtectionCategory, PackageProtectionConfidence, PackageProtectionFinding,
+        PackageProtectionStatus,
     },
     runner::{resolve_tool, run_checked, run_process, run_process_at_with_env, ProcessOutput},
     toolchain, validation,
@@ -14,6 +15,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use md5::{Digest, Md5};
 use plist::Value as PlistValue;
 use serde_json::Value as JsonValue;
+use sha2::Sha256;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -110,6 +112,12 @@ pub async fn install_mobile_package(
                     fallback,
                     "iOS package submitted to ideviceinstaller (normal signing and trust checks remain active)",
                 )
+            }
+            MobilePlatform::Harmony => {
+                return Err(ApiError::new(
+                    "harmony_install_unsupported",
+                    "HarmonyOS packages currently support offline static, signature, and security-config analysis; device installation via hdc is not bundled yet",
+                ));
             }
         };
         Ok(output.into_operation(message))
@@ -231,7 +239,7 @@ pub(crate) fn analyze_package(value: &str) -> Result<MobilePackageAnalysis, ApiE
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_PACKAGE_BYTES {
         return Err(ApiError::new(
             "invalid_mobile_package",
-            "Package must be a non-empty regular APK or IPA no larger than 4 GiB",
+            "Package must be a non-empty regular APK, IPA, HAP, HSP, or APP file no larger than 4 GiB",
         ));
     }
     let extension = path
@@ -242,10 +250,11 @@ pub(crate) fn analyze_package(value: &str) -> Result<MobilePackageAnalysis, ApiE
     let platform = match extension.as_str() {
         "apk" => MobilePlatform::Android,
         "ipa" => MobilePlatform::Ios,
+        "hap" | "hsp" | "app" => MobilePlatform::Harmony,
         _ => {
             return Err(ApiError::new(
                 "unsupported_package_type",
-                "Only .apk and .ipa files are supported",
+                "Only .apk, .ipa, .hap, .hsp, and .app files are supported",
             ))
         }
     };
@@ -257,6 +266,17 @@ pub(crate) fn analyze_package(value: &str) -> Result<MobilePackageAnalysis, ApiE
     match platform {
         MobilePlatform::Android => analyze_apk(path, file_name, metadata.len()),
         MobilePlatform::Ios => analyze_ipa(path, file_name, metadata.len()),
+        MobilePlatform::Harmony => {
+            let (md5, sha256) = stream_hashes(&path)?;
+            harmony_package::analyze_harmony_package(
+                path,
+                file_name,
+                metadata.len(),
+                md5,
+                sha256,
+                &extension,
+            )
+        }
     }
 }
 
@@ -266,7 +286,7 @@ fn analyze_apk(
     file_size: u64,
 ) -> Result<MobilePackageAnalysis, ApiError> {
     let scanned_entries = ensure_zip(&path)?;
-    let md5 = stream_md5(&path)?;
+    let (md5, sha256) = stream_hashes(&path)?;
     let mut warnings = Vec::new();
     let mut metadata = PackageMetadata::default();
     let path_arg = path.to_string_lossy().into_owned();
@@ -342,14 +362,22 @@ fn analyze_apk(
         None,
         &mut warnings,
     )?;
+    let signature = package_signature::extract_apk_signature(&path);
+    let manifest_details = analyze_apk_manifest_xmltree(
+        &path_arg,
+        metadata.package_name.as_deref(),
+        metadata.target_sdk_version.as_deref(),
+    );
     let protection = analyze_apk_protection(&path, Some(scanned_entries));
     let fallback_used = source != "aapt2";
     Ok(MobilePackageAnalysis {
         platform: MobilePlatform::Android,
+        package_format: Some("APK".into()),
         path: path.to_string_lossy().into_owned(),
         file_name,
         file_size,
         md5,
+        sha256: Some(sha256),
         architectures,
         source,
         fallback_used,
@@ -359,9 +387,13 @@ fn analyze_apk(
         version_code: metadata.version_code,
         minimum_os_version: metadata.minimum_os_version,
         target_sdk_version: metadata.target_sdk_version,
+        debuggable: manifest_details.debuggable,
         permissions: metadata.permissions.into_iter().collect(),
         usage_descriptions: BTreeMap::new(),
         icon,
+        signature,
+        configs: manifest_details.configs,
+        components: manifest_details.components,
         protection: Some(protection),
         warnings,
     })
@@ -379,7 +411,7 @@ fn analyze_ipa(
             "IPA contains too many ZIP entries",
         ));
     }
-    let md5 = stream_md5(&path)?;
+    let (md5, sha256) = stream_hashes(&path)?;
     let mut plist_indices = Vec::new();
     for index in 0..archive.len() {
         if archive
@@ -494,12 +526,15 @@ fn analyze_ipa(
     if package_name.is_none() {
         warnings.push("CFBundleIdentifier is missing from Info.plist".into());
     }
+    let (configs, components) = extract_ipa_configs_and_schemes(dictionary);
     Ok(MobilePackageAnalysis {
         platform: MobilePlatform::Ios,
+        package_format: Some("IPA".into()),
         path: path.to_string_lossy().into_owned(),
         file_name,
         file_size,
         md5,
+        sha256: Some(sha256),
         architectures,
         source: "ipaPlist".into(),
         fallback_used: false,
@@ -509,9 +544,13 @@ fn analyze_ipa(
         version_code,
         minimum_os_version,
         target_sdk_version: None,
+        debuggable: None,
         permissions: permissions.into_iter().collect(),
         usage_descriptions,
         icon,
+        signature: None,
+        configs,
+        components,
         protection: None,
         warnings,
     })
@@ -959,19 +998,653 @@ fn confidence_rank(value: PackageProtectionConfidence) -> u8 {
     }
 }
 
-fn stream_md5(path: &Path) -> Result<String, ApiError> {
+fn stream_hashes(path: &Path) -> Result<(String, String), ApiError> {
     let file = File::open(path).map_err(package_io_error)?;
     let mut reader = BufReader::new(file);
-    let mut digest = Md5::new();
+    let mut md5_digest = Md5::new();
+    let mut sha256_digest = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
         let count = reader.read(&mut buffer).map_err(package_io_error)?;
         if count == 0 {
             break;
         }
-        digest.update(&buffer[..count]);
+        md5_digest.update(&buffer[..count]);
+        sha256_digest.update(&buffer[..count]);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok((
+        format!("{:x}", md5_digest.finalize()),
+        format!("{:x}", sha256_digest.finalize()),
+    ))
+}
+
+#[cfg(test)]
+fn stream_md5(path: &Path) -> Result<String, ApiError> {
+    Ok(stream_hashes(path)?.0)
+}
+
+#[derive(Default)]
+struct AndroidManifestDetails {
+    debuggable: Option<bool>,
+    configs: Vec<PackageConfigItem>,
+    components: Vec<PackageComponentInfo>,
+}
+
+fn analyze_apk_manifest_xmltree(
+    path_arg: &str,
+    package_name: Option<&str>,
+    target_sdk: Option<&str>,
+) -> AndroidManifestDetails {
+    if resolve_tool("aapt2").is_err() {
+        return AndroidManifestDetails::default();
+    }
+    let Ok(output) = run_process(
+        "aapt2",
+        &[
+            "dump".into(),
+            "xmltree".into(),
+            path_arg.to_string(),
+            "--file".into(),
+            "AndroidManifest.xml".into(),
+        ],
+        ANALYZER_TIMEOUT,
+        &[],
+    ) else {
+        return AndroidManifestDetails::default();
+    };
+    if output.exit_code != Some(0) || output.timed_out {
+        return AndroidManifestDetails::default();
+    }
+
+    let (mut details, net_sec_ref) =
+        parse_android_manifest_xmltree(&output.stdout, package_name, target_sdk);
+
+    if let Some(res_name) = net_sec_ref {
+        if let Some(xml_path) = resolve_network_security_xml_path(&res_name) {
+            if let Ok(net_out) = run_process(
+                "aapt2",
+                &[
+                    "dump".into(),
+                    "xmltree".into(),
+                    path_arg.to_string(),
+                    "--file".into(),
+                    xml_path,
+                ],
+                Duration::from_secs(6),
+                &[],
+            ) {
+                if net_out.exit_code == Some(0) && !net_out.timed_out {
+                    enrich_network_security_config(&net_out.stdout, &mut details.configs);
+                }
+            }
+        }
+    }
+
+    details
+}
+
+fn resolve_network_security_xml_path(reference: &str) -> Option<String> {
+    let trimmed = reference.trim();
+    if let Some(name) = trimmed.strip_prefix("@xml/") {
+        if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Some(format!("res/xml/{name}.xml"));
+        }
+    }
+    if trimmed.starts_with("res/xml/") && trimmed.ends_with(".xml") {
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+fn enrich_network_security_config(xmltree: &str, configs: &mut [PackageConfigItem]) {
+    let trusts_user_certs = xmltree.contains("src=\"user\"")
+        || xmltree.contains("(Raw: \"user\")")
+        || xmltree.contains("=\"user\"");
+    let allows_cleartext = xmltree.lines().any(|line| {
+        line.contains("cleartextTrafficPermitted") && parse_xmltree_bool(line) == Some(true)
+    });
+    let has_pin_set = xmltree
+        .lines()
+        .any(|line| line.trim().starts_with("E: pin-set"));
+
+    if let Some(item) = configs
+        .iter_mut()
+        .find(|entry| entry.key == "networkSecurityConfig")
+    {
+        let mut notes = Vec::new();
+        if trusts_user_certs {
+            notes.push("信任用户 CA 证书 (user)");
+        }
+        if allows_cleartext {
+            notes.push("允许明文 HTTP");
+        }
+        if has_pin_set {
+            notes.push("配置了证书固定 (pin-set)");
+        }
+        if !notes.is_empty() {
+            item.detail = Some(notes.join(" · "));
+            if trusts_user_certs || allows_cleartext {
+                item.severity = PackageConfigSeverity::Warning;
+            } else if has_pin_set {
+                item.severity = PackageConfigSeverity::Safe;
+            }
+        }
+    }
+}
+
+fn parse_android_manifest_xmltree(
+    xmltree: &str,
+    package_name: Option<&str>,
+    target_sdk: Option<&str>,
+) -> (AndroidManifestDetails, Option<String>) {
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut shared_user_id: Option<String> = None;
+    let mut debuggable: Option<bool> = None;
+    let mut allow_backup: Option<bool> = None;
+    let mut uses_cleartext: Option<bool> = None;
+    let mut network_security_config: Option<String> = None;
+    let mut test_only: Option<bool> = None;
+    let mut extract_native_libs: Option<bool> = None;
+    let mut legacy_external_storage: Option<bool> = None;
+    let mut application_class: Option<String> = None;
+    let mut app_component_factory: Option<String> = None;
+
+    struct PendingComponent {
+        indent: usize,
+        kind: String,
+        name: Option<String>,
+        exported: Option<bool>,
+        permission: Option<String>,
+        authorities: Option<String>,
+        has_intent_filter: bool,
+        actions: BTreeSet<String>,
+        schemes: BTreeSet<String>,
+        current_scheme: Option<String>,
+        current_host: Option<String>,
+    }
+
+    let mut components: Vec<PackageComponentInfo> = Vec::new();
+    let mut current: Option<PendingComponent> = None;
+    let target_sdk_num = target_sdk.and_then(|s| s.parse::<u32>().ok());
+
+    let flush_data = |pending: &mut PendingComponent| {
+        if let Some(scheme) = pending.current_scheme.take() {
+            if let Some(host) = pending.current_host.take() {
+                pending.schemes.insert(format!("{scheme}://{host}"));
+            } else {
+                pending.schemes.insert(format!("{scheme}://"));
+            }
+        } else {
+            pending.current_host = None;
+        }
+    };
+
+    let finish_component = |pending: PendingComponent, out: &mut Vec<PackageComponentInfo>| {
+        let Some(raw_name) = pending.name else {
+            return;
+        };
+        let resolved_name = resolve_android_component_name(&raw_name, package_name);
+        let exported = pending.exported.or_else(|| {
+            let implicitly_exported = pending.has_intent_filter
+                || (pending.kind == "provider" && target_sdk_num.is_some_and(|sdk| sdk < 17));
+            Some(implicitly_exported)
+        });
+        out.push(PackageComponentInfo {
+            kind: pending.kind,
+            name: resolved_name,
+            exported,
+            permission: pending.permission,
+            authorities: pending.authorities,
+            actions: pending.actions.into_iter().collect(),
+            schemes: pending.schemes.into_iter().collect(),
+        });
+    };
+
+    for line in xmltree.lines() {
+        let indent = line.bytes().take_while(|&b| b == b' ').count();
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if let Some(rest) = trimmed.strip_prefix("E: ") {
+            let tag = rest.split_whitespace().next().unwrap_or_default();
+            if let Some(ref mut pending) = current {
+                flush_data(pending);
+                if indent <= pending.indent {
+                    let finished = current.take().unwrap();
+                    finish_component(finished, &mut components);
+                }
+            }
+            while stack.last().is_some_and(|(level, _)| *level >= indent) {
+                stack.pop();
+            }
+            stack.push((indent, tag.to_string()));
+
+            if matches!(
+                tag,
+                "activity" | "activity-alias" | "service" | "receiver" | "provider"
+            ) && stack.iter().any(|(_, t)| t == "application")
+            {
+                let normalized_kind = if tag == "activity-alias" {
+                    "activity".to_string()
+                } else {
+                    tag.to_string()
+                };
+                current = Some(PendingComponent {
+                    indent,
+                    kind: normalized_kind,
+                    name: None,
+                    exported: None,
+                    permission: None,
+                    authorities: None,
+                    has_intent_filter: false,
+                    actions: BTreeSet::new(),
+                    schemes: BTreeSet::new(),
+                    current_scheme: None,
+                    current_host: None,
+                });
+            } else if tag == "intent-filter" {
+                if let Some(ref mut pending) = current {
+                    pending.has_intent_filter = true;
+                }
+            }
+            continue;
+        }
+
+        if trimmed.starts_with("A: ") {
+            let Some((_, current_tag)) = stack.last() else {
+                continue;
+            };
+            let attr_name = extract_xmltree_attr_name(trimmed);
+            match current_tag.as_str() {
+                "manifest" => {
+                    if attr_name == "sharedUserId" {
+                        shared_user_id = extract_xmltree_string(trimmed);
+                    }
+                }
+                "application" => match attr_name {
+                    "debuggable" => debuggable = parse_xmltree_bool(trimmed),
+                    "allowBackup" => allow_backup = parse_xmltree_bool(trimmed),
+                    "usesCleartextTraffic" => uses_cleartext = parse_xmltree_bool(trimmed),
+                    "networkSecurityConfig" => {
+                        network_security_config = extract_xmltree_string(trimmed)
+                            .or_else(|| extract_xmltree_ref(trimmed));
+                    }
+                    "testOnly" => test_only = parse_xmltree_bool(trimmed),
+                    "extractNativeLibs" => extract_native_libs = parse_xmltree_bool(trimmed),
+                    "requestLegacyExternalStorage" => {
+                        legacy_external_storage = parse_xmltree_bool(trimmed);
+                    }
+                    "name" => {
+                        application_class = extract_xmltree_string(trimmed)
+                            .map(|v| resolve_android_component_name(&v, package_name));
+                    }
+                    "appComponentFactory" => {
+                        app_component_factory = extract_xmltree_string(trimmed);
+                    }
+                    _ => {}
+                },
+                "activity" | "activity-alias" | "service" | "receiver" | "provider" => {
+                    if let Some(ref mut pending) = current {
+                        match attr_name {
+                            "name" => pending.name = extract_xmltree_string(trimmed),
+                            "exported" => pending.exported = parse_xmltree_bool(trimmed),
+                            "permission" | "readPermission" | "writePermission" => {
+                                if pending.permission.is_none() {
+                                    pending.permission = extract_xmltree_string(trimmed);
+                                }
+                            }
+                            "authorities" => pending.authorities = extract_xmltree_string(trimmed),
+                            _ => {}
+                        }
+                    }
+                }
+                "action" => {
+                    if attr_name == "name" {
+                        if let (Some(ref mut pending), Some(val)) =
+                            (current.as_mut(), extract_xmltree_string(trimmed))
+                        {
+                            pending.actions.insert(val);
+                        }
+                    }
+                }
+                "data" => {
+                    if let Some(ref mut pending) = current {
+                        match attr_name {
+                            "scheme" => pending.current_scheme = extract_xmltree_string(trimmed),
+                            "host" => pending.current_host = extract_xmltree_string(trimmed),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if let Some(mut pending) = current {
+        flush_data(&mut pending);
+        finish_component(pending, &mut components);
+    }
+
+    let mut configs = Vec::new();
+
+    configs.push(PackageConfigItem {
+        key: "debuggable".into(),
+        label: "调试开关 (android:debuggable)".into(),
+        value: match debuggable {
+            Some(true) => "true (可调试)".into(),
+            Some(false) => "false".into(),
+            None => "未显式声明（默认 false）".into(),
+        },
+        severity: match debuggable {
+            Some(true) => PackageConfigSeverity::Danger,
+            _ => PackageConfigSeverity::Safe,
+        },
+        detail: Some(if debuggable == Some(true) {
+            "可直接附加 JDWP/Frida Gadget 调试，正式发布包应关闭。".into()
+        } else {
+            "非调试构建。".into()
+        }),
+    });
+
+    let effective_backup = allow_backup.unwrap_or(true);
+    configs.push(PackageConfigItem {
+        key: "allowBackup".into(),
+        label: "允许备份 (android:allowBackup)".into(),
+        value: match allow_backup {
+            Some(true) => "true (允许备份)".into(),
+            Some(false) => "false (已禁止)".into(),
+            None => "未显式声明（系统默认 true）".into(),
+        },
+        severity: if effective_backup {
+            PackageConfigSeverity::Warning
+        } else {
+            PackageConfigSeverity::Safe
+        },
+        detail: Some(if effective_backup {
+            "可能允许通过 adb backup 或云备份导出私有数据目录。".into()
+        } else {
+            "已禁止系统级备份导出。".into()
+        }),
+    });
+
+    let cleartext_default_allowed = target_sdk_num.is_some_and(|sdk| sdk < 28);
+    let cleartext_value = match uses_cleartext {
+        Some(true) => "true (允许明文 HTTP)".into(),
+        Some(false) => "false (禁止明文 HTTP)".into(),
+        None if cleartext_default_allowed => "未声明（targetSdk < 28 默认 true）".into(),
+        None => "未声明（targetSdk ≥ 28 默认 false）".into(),
+    };
+    let cleartext_severity = match uses_cleartext {
+        Some(true) => PackageConfigSeverity::Warning,
+        Some(false) => PackageConfigSeverity::Safe,
+        None if cleartext_default_allowed => PackageConfigSeverity::Warning,
+        None => PackageConfigSeverity::Safe,
+    };
+    configs.push(PackageConfigItem {
+        key: "usesCleartextTraffic".into(),
+        label: "明文流量 (usesCleartextTraffic)".into(),
+        value: cleartext_value,
+        severity: cleartext_severity,
+        detail: None,
+    });
+
+    if let Some(ref net_cfg) = network_security_config {
+        configs.push(PackageConfigItem {
+            key: "networkSecurityConfig".into(),
+            label: "网络安全配置 (networkSecurityConfig)".into(),
+            value: net_cfg.clone(),
+            severity: PackageConfigSeverity::Info,
+            detail: Some("控制 HTTPS 证书信任锚（系统/用户 CA）与证书固定策略。".into()),
+        });
+    }
+
+    if let Some(app_cls) = application_class {
+        configs.push(PackageConfigItem {
+            key: "applicationClass".into(),
+            label: "Application 入口类".into(),
+            value: app_cls,
+            severity: PackageConfigSeverity::Info,
+            detail: Some("逆向分析常用于识别自定义 Application 或加固壳 StubApplication。".into()),
+        });
+    }
+
+    if let Some(factory) = app_component_factory {
+        configs.push(PackageConfigItem {
+            key: "appComponentFactory".into(),
+            label: "AppComponentFactory".into(),
+            value: factory,
+            severity: PackageConfigSeverity::Info,
+            detail: Some("Android 9+ 组件加载钩子，常被加固壳用于最早阶段解密 DEX。".into()),
+        });
+    }
+
+    if let Some(shared_uid) = shared_user_id {
+        configs.push(PackageConfigItem {
+            key: "sharedUserId".into(),
+            label: "共享 UID (sharedUserId)".into(),
+            value: shared_uid,
+            severity: PackageConfigSeverity::Warning,
+            detail: Some("同签名应用共享 Linux UID 与进程沙箱数据。".into()),
+        });
+    }
+
+    if test_only == Some(true) {
+        configs.push(PackageConfigItem {
+            key: "testOnly".into(),
+            label: "仅测试包 (android:testOnly)".into(),
+            value: "true".into(),
+            severity: PackageConfigSeverity::Warning,
+            detail: Some("需要 adb install -t 才能安装。".into()),
+        });
+    }
+
+    if let Some(extract) = extract_native_libs {
+        configs.push(PackageConfigItem {
+            key: "extractNativeLibs".into(),
+            label: "解压原生库 (extractNativeLibs)".into(),
+            value: extract.to_string(),
+            severity: PackageConfigSeverity::Info,
+            detail: None,
+        });
+    }
+
+    if legacy_external_storage == Some(true) {
+        configs.push(PackageConfigItem {
+            key: "requestLegacyExternalStorage".into(),
+            label: "旧版外部存储访问".into(),
+            value: "true".into(),
+            severity: PackageConfigSeverity::Info,
+            detail: None,
+        });
+    }
+
+    (
+        AndroidManifestDetails {
+            debuggable,
+            configs,
+            components,
+        },
+        network_security_config,
+    )
+}
+
+fn extract_xmltree_attr_name(line: &str) -> &str {
+    let body = line.trim().strip_prefix("A: ").unwrap_or(line.trim());
+    let lhs = body.split('=').next().unwrap_or(body);
+    let before_res = lhs.split('(').next().unwrap_or(lhs);
+    before_res.rsplit(':').next().unwrap_or(before_res).trim()
+}
+
+fn parse_xmltree_bool(line: &str) -> Option<bool> {
+    let rhs = line.split_once('=')?.1.trim();
+    if rhs.starts_with("true")
+        || rhs.contains("=0xffffffff")
+        || rhs.contains("(type 0x12)0xffffffff")
+    {
+        Some(true)
+    } else if rhs.starts_with("false") || rhs.contains("=0x0") || rhs.contains("(type 0x12)0x0") {
+        Some(false)
+    } else if rhs.contains("(Raw: \"true\")") {
+        Some(true)
+    } else if rhs.contains("(Raw: \"false\")") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn extract_xmltree_string(line: &str) -> Option<String> {
+    let rhs = line.split_once('=')?.1.trim();
+    if let Some(after_quote) = rhs.strip_prefix('"') {
+        if let Some(end) = after_quote.find('"') {
+            let val = &after_quote[..end];
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    if let Some((_, raw_part)) = rhs.split_once("(Raw: \"") {
+        if let Some(end) = raw_part.find('"') {
+            let val = &raw_part[..end];
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_xmltree_ref(line: &str) -> Option<String> {
+    let rhs = line.split_once('=')?.1.trim();
+    let token = rhs.split_whitespace().next().unwrap_or_default();
+    let cleaned = token.trim_matches(|ch| ch == '(' || ch == ')');
+    (!cleaned.is_empty()).then(|| cleaned.to_string())
+}
+
+fn resolve_android_component_name(raw: &str, package_name: Option<&str>) -> String {
+    if raw.starts_with('.') {
+        if let Some(pkg) = package_name {
+            return format!("{pkg}{raw}");
+        }
+    } else if !raw.contains('.') {
+        if let Some(pkg) = package_name {
+            return format!("{pkg}.{raw}");
+        }
+    }
+    raw.to_string()
+}
+
+fn extract_ipa_configs_and_schemes(
+    dictionary: &plist::Dictionary,
+) -> (Vec<PackageConfigItem>, Vec<PackageComponentInfo>) {
+    let mut configs = Vec::new();
+    let mut components = Vec::new();
+
+    if let Some(ats) = dictionary
+        .get("NSAppTransportSecurity")
+        .and_then(PlistValue::as_dictionary)
+    {
+        let arbitrary = ats
+            .get("NSAllowsArbitraryLoads")
+            .and_then(PlistValue::as_boolean)
+            .unwrap_or(false);
+        let exception_count = ats
+            .get("NSExceptionDomains")
+            .and_then(PlistValue::as_dictionary)
+            .map(|d| d.len())
+            .unwrap_or(0);
+        configs.push(PackageConfigItem {
+            key: "NSAppTransportSecurity".into(),
+            label: "传输安全 (ATS)".into(),
+            value: if arbitrary {
+                "NSAllowsArbitraryLoads = true".into()
+            } else {
+                format!("严格 ATS · 例外域名 {exception_count} 个")
+            },
+            severity: if arbitrary {
+                PackageConfigSeverity::Warning
+            } else {
+                PackageConfigSeverity::Safe
+            },
+            detail: Some(if arbitrary {
+                "允许明文 HTTP 连接，降低传输层保护强度。".into()
+            } else {
+                "默认要求 HTTPS TLS 校验。".into()
+            }),
+        });
+    }
+
+    if let Some(sharing) = dictionary
+        .get("UIFileSharingEnabled")
+        .and_then(PlistValue::as_boolean)
+    {
+        configs.push(PackageConfigItem {
+            key: "UIFileSharingEnabled".into(),
+            label: "iTunes/访达文件共享".into(),
+            value: sharing.to_string(),
+            severity: if sharing {
+                PackageConfigSeverity::Warning
+            } else {
+                PackageConfigSeverity::Safe
+            },
+            detail: Some("启用后 Documents 目录可通过电脑直接访问。".into()),
+        });
+    }
+
+    if let Some(queries) = dictionary
+        .get("LSApplicationQueriesSchemes")
+        .and_then(PlistValue::as_array)
+    {
+        let names = queries
+            .iter()
+            .filter_map(PlistValue::as_string)
+            .collect::<Vec<_>>();
+        if !names.is_empty() {
+            configs.push(PackageConfigItem {
+                key: "LSApplicationQueriesSchemes".into(),
+                label: "探测外部 App Scheme".into(),
+                value: format!("{} 项", names.len()),
+                severity: PackageConfigSeverity::Info,
+                detail: Some(names.into_iter().take(12).collect::<Vec<_>>().join(", ")),
+            });
+        }
+    }
+
+    if let Some(url_types) = dictionary
+        .get("CFBundleURLTypes")
+        .and_then(PlistValue::as_array)
+    {
+        for entry in url_types {
+            let Some(dict) = entry.as_dictionary() else {
+                continue;
+            };
+            let role = dict
+                .get("CFBundleURLName")
+                .and_then(PlistValue::as_string)
+                .unwrap_or("URL Scheme");
+            if let Some(schemes) = dict
+                .get("CFBundleURLSchemes")
+                .and_then(PlistValue::as_array)
+            {
+                for scheme in schemes.iter().filter_map(PlistValue::as_string) {
+                    components.push(PackageComponentInfo {
+                        kind: "url-scheme".into(),
+                        name: format!("{scheme}://"),
+                        exported: Some(true),
+                        permission: None,
+                        authorities: Some(role.to_string()),
+                        actions: Vec::new(),
+                        schemes: vec![format!("{scheme}://")],
+                    });
+                }
+            }
+        }
+    }
+
+    (configs, components)
 }
 
 fn ensure_zip(path: &Path) -> Result<u64, ApiError> {
@@ -1436,6 +2109,11 @@ fn extract_best_icon(
                     && lower.contains(".app/")
                     && (lower.contains("appicon") || lower.contains("icon") || hinted)
             }
+            MobilePlatform::Harmony => {
+                lower.starts_with("resources/")
+                    && lower.contains("/media/")
+                    && (lower.contains("icon") || hinted)
+            }
         };
         if likely {
             candidates.push((icon_score(&lower, hinted, entry.size()), name, entry.size()));
@@ -1606,6 +2284,7 @@ pub(crate) fn validate_package_file(
     let expected = match platform {
         MobilePlatform::Android => "apk",
         MobilePlatform::Ios => "ipa",
+        MobilePlatform::Harmony => "hap",
     };
     let extension = path
         .extension()
@@ -2129,6 +2808,82 @@ mod tests {
             Some("Payload/Demo.app/AppIcon60x60@3x.png")
         );
         fs::remove_file(path).expect("remove IPA fixture");
+    }
+
+    #[test]
+    fn parses_android_manifest_configs_and_exported_components() {
+        let xmltree = r#"
+N: android=http://schemas.android.com/apk/res/android (line=2)
+  E: manifest (line=2)
+    A: package="com.example.demo" (Raw: "com.example.demo")
+    A: http://schemas.android.com/apk/res/android:sharedUserId(0x0101000b)="com.example.shared" (Raw: "com.example.shared")
+    E: application (line=10)
+      A: http://schemas.android.com/apk/res/android:name(0x01010003)=".DemoApp" (Raw: ".DemoApp")
+      A: http://schemas.android.com/apk/res/android:appComponentFactory(0x0101057a)="com.packer.StubFactory" (Raw: "com.packer.StubFactory")
+      A: http://schemas.android.com/apk/res/android:debuggable(0x0101000f)=(type 0x12)0xffffffff
+      A: http://schemas.android.com/apk/res/android:allowBackup(0x01010280)=(type 0x12)0xffffffff
+      A: http://schemas.android.com/apk/res/android:usesCleartextTraffic(0x010104ec)=(type 0x12)0xffffffff
+      A: http://schemas.android.com/apk/res/android:networkSecurityConfig(0x01010537)=@0x7f0e0001 (Raw: "@xml/network_security_config")
+      E: activity (line=20)
+        A: http://schemas.android.com/apk/res/android:name(0x01010003)=".MainActivity" (Raw: ".MainActivity")
+        A: http://schemas.android.com/apk/res/android:exported(0x01010010)=true (Raw: "true")
+        E: intent-filter (line=23)
+          E: action (line=24)
+            A: http://schemas.android.com/apk/res/android:name(0x01010003)="android.intent.action.VIEW" (Raw: "android.intent.action.VIEW")
+          E: data (line=25)
+            A: http://schemas.android.com/apk/res/android:scheme(0x01010027)="demoapp" (Raw: "demoapp")
+            A: http://schemas.android.com/apk/res/android:host(0x01010028)="pay" (Raw: "pay")
+      E: provider (line=30)
+        A: http://schemas.android.com/apk/res/android:name(0x01010003)=".DataProvider" (Raw: ".DataProvider")
+        A: http://schemas.android.com/apk/res/android:authorities(0x01010018)="com.example.demo.provider" (Raw: "com.example.demo.provider")
+        A: http://schemas.android.com/apk/res/android:exported(0x01010010)=true (Raw: "true")
+"#;
+        let (mut details, net_ref) =
+            parse_android_manifest_xmltree(xmltree, Some("com.example.demo"), Some("34"));
+        assert_eq!(details.debuggable, Some(true));
+        assert_eq!(net_ref.as_deref(), Some("@xml/network_security_config"));
+        assert!(details.configs.iter().any(
+            |item| item.key == "allowBackup" && item.severity == PackageConfigSeverity::Warning
+        ));
+        assert!(
+            details
+                .configs
+                .iter()
+                .any(|item| item.key == "applicationClass"
+                    && item.value == "com.example.demo.DemoApp")
+        );
+        assert!(details.configs.iter().any(
+            |item| item.key == "appComponentFactory" && item.value == "com.packer.StubFactory"
+        ));
+
+        let net_xml = r#"
+E: network-security-config
+  E: base-config
+    A: cleartextTrafficPermitted=(type 0x12)0xffffffff
+    E: trust-anchors
+      E: certificates
+        A: src="user" (Raw: "user")
+"#;
+        enrich_network_security_config(net_xml, &mut details.configs);
+        let net_item = details
+            .configs
+            .iter()
+            .find(|item| item.key == "networkSecurityConfig")
+            .expect("net config");
+        assert_eq!(net_item.severity, PackageConfigSeverity::Warning);
+        assert!(net_item
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("信任用户 CA")));
+
+        assert_eq!(details.components.len(), 2);
+        assert_eq!(details.components[0].name, "com.example.demo.MainActivity");
+        assert_eq!(details.components[0].exported, Some(true));
+        assert_eq!(details.components[0].schemes, vec!["demoapp://pay"]);
+        assert_eq!(
+            details.components[1].authorities.as_deref(),
+            Some("com.example.demo.provider")
+        );
     }
 
     #[test]

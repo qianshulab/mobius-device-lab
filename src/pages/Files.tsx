@@ -1,6 +1,7 @@
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpFromLine, Cable, ChevronRight, CircleStop, File, FileArchive, FileCode2, Folder, FolderLock, FolderOpen, HardDrive, Home, KeyRound, Link2, LoaderCircle, Network as NetworkIcon, Plus, RefreshCw, Save, Search, Settings2, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpFromLine, Cable, ChevronRight, CircleStop, Copy, File, FileArchive, FileCode2, Folder, FolderLock, FolderOpen, HardDrive, Home, KeyRound, Link2, LoaderCircle, Network as NetworkIcon, Plus, RefreshCw, Save, Search, Settings2, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { writeClipboardText } from "../lib/clipboard";
 import { chooseDirectory, chooseLocalFile } from "../lib/dialog";
 import { formatBytes } from "../lib/format";
 import type { Device, IosSshSession, RemoteFile } from "../types";
@@ -499,6 +500,39 @@ export default function FilesPage({ activeDevice, iosSession, onIosSessionChange
     if (selectedPath && contextIsCurrent(deviceId, sessionId)) setLocalPath(selectedPath);
   };
 
+  const copyRemotePath = async (targetPath: string) => {
+    try {
+      await writeClipboardText(targetPath);
+      notify("success", "远端路径已复制", targetPath);
+    } catch (error) {
+      notify("error", "复制失败", error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const quickBookmarks = useMemo(() => {
+    if (activeDevice?.platform === "android") {
+      return [
+        { label: "/sdcard", path: "/sdcard" },
+        { label: "Download", path: "/sdcard/Download" },
+        { label: "/data/local/tmp", path: "/data/local/tmp" },
+        ...(activeDevice.rooted ? [{ label: "/data/data", path: "/data/data" }, { label: "/data/app", path: "/data/app" }] : []),
+        { label: "系统 CA", path: "/system/etc/security/cacerts" },
+      ];
+    }
+    if (activeDevice?.platform === "ios") {
+      const candidates = [
+        { label: "App Data", path: "/var/mobile/Containers/Data/Application" },
+        { label: "App Bundle", path: "/var/containers/Bundle/Application" },
+        { label: "/tmp", path: "/tmp" },
+      ].filter((item) => allowedIosRoots.some((root) => isWithinRoot(item.path, root)));
+      return [
+        ...allowedIosRoots.map((root) => ({ label: root, path: root })),
+        ...candidates.filter((item) => !allowedIosRoots.includes(item.path)),
+      ];
+    }
+    return [];
+  }, [activeDevice?.platform, activeDevice?.rooted, allowedIosRoots]);
+
   if (!activeDevice) return (
     <div className="page files-page"><div className="page-heading"><div><span className="eyebrow">REMOTE FILE SYSTEM</span><h1>文件</h1><p>通过已授权连接管理设备可访问的文件。</p></div></div><Panel><EmptyState icon={<HardDrive size={30} />} title="请先选择设备" detail="文件操作始终绑定一台明确的目标设备。" /></Panel></div>
   );
@@ -563,9 +597,10 @@ export default function FilesPage({ activeDevice, iosSession, onIosSessionChange
       <Panel className="file-manager-panel">
         <div className="file-toolbar">
           <div className="nav-buttons"><button className="icon-button" onClick={navigateUp} disabled={normalizeRemotePath(path) === (activeDevice.platform === "ios" ? currentIosRoot : "/")} title="上一级"><ArrowLeft size={16} /></button><button className="icon-button" onClick={() => load(path)} title="刷新"><RefreshCw className={loading ? "spin" : ""} size={16} /></button></div>
-          <form className="path-bar" onSubmit={(event) => { event.preventDefault(); void load(pathInput); }}><Home size={15} /><input value={pathInput} onChange={(e) => setPathInput(e.target.value)} aria-label="设备路径" /><button type="submit"><ArrowRight size={15} /></button></form>
+          <form className="path-bar" onSubmit={(event) => { event.preventDefault(); void load(pathInput); }}><Home size={15} /><input value={pathInput} onChange={(e) => setPathInput(e.target.value)} aria-label="设备路径" /><button type="button" title="复制当前路径" aria-label="复制当前路径" onClick={() => void copyRemotePath(path)}><Copy size={14} /></button><button type="submit" title="前往路径" aria-label="前往路径"><ArrowRight size={15} /></button></form>
           <div className="search-input"><Search size={15} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="筛选当前目录" /></div>
         </div>
+        {!!quickBookmarks.length && <div className="file-bookmarks"><span>常用路径</span>{quickBookmarks.map((item) => <button key={item.path} type="button" className={normalizeRemotePath(path) === normalizeRemotePath(item.path) ? "active" : ""} onClick={() => void load(item.path)}>{item.label}</button>)}</div>}
         <div className="breadcrumb">
           {activeDevice.platform === "ios" ? <>
             <button onClick={() => void load(currentIosRoot)}>允许根目录</button>
@@ -583,7 +618,7 @@ export default function FilesPage({ activeDevice, iosSession, onIosSessionChange
               <span>{entry.kind === "directory" ? "—" : formatBytes(entry.size)}</span>
               <span>{entry.modified ?? "—"}</span>
               <span><code>{entry.permissions ?? "—"}</code><small>{entry.owner ?? ""}</small></span>
-              <span className="row-actions">{entry.kind === "link" && <button className="icon-button" title={`尝试打开链接 ${entry.name}`} aria-label={`尝试打开链接 ${entry.name}`} onClick={(event) => { event.stopPropagation(); setSelected(entry.path); void load(entry.path); }}><FolderOpen size={15} /></button>}<button className="icon-button danger-icon" onClick={(e) => { e.stopPropagation(); setDeleteTarget(entry); }} aria-label={`删除 ${entry.name}`}><Trash2 size={15} /></button></span>
+              <span className="row-actions"><button type="button" className="icon-button" title={`复制路径：${entry.path}`} aria-label={`复制路径 ${entry.name}`} onClick={(event) => { event.stopPropagation(); void copyRemotePath(entry.path); }}><Copy size={14} /></button>{["file", "link"].includes(entry.kind) && <button type="button" className="icon-button" title={`下载 ${entry.name}`} aria-label={`下载 ${entry.name}`} onClick={(event) => { event.stopPropagation(); setSelected(entry.path); setOverwrite(false); setTransfer("download"); setRemotePath(entry.path); }}><ArrowDownToLine size={14} /></button>}{entry.kind === "link" && <button type="button" className="icon-button" title={`尝试打开链接 ${entry.name}`} aria-label={`尝试打开链接 ${entry.name}`} onClick={(event) => { event.stopPropagation(); setSelected(entry.path); void load(entry.path); }}><FolderOpen size={15} /></button>}<button type="button" className="icon-button danger-icon" onClick={(e) => { e.stopPropagation(); setDeleteTarget(entry); }} aria-label={`删除 ${entry.name}`}><Trash2 size={15} /></button></span>
             </div>
           ))}
           {!loading && !filtered.length && <EmptyState icon={<FolderOpen size={27} />} title={search ? "没有匹配项目" : "目录为空"} detail={search ? "清除筛选词后查看全部项目。" : "可以上传文件或在此创建新目录。"} />}
@@ -598,7 +633,7 @@ export default function FilesPage({ activeDevice, iosSession, onIosSessionChange
         </div>
       </Modal>}
 
-      {newFolder && <Modal title="新建设备目录" subtitle={path} onClose={() => setNewFolder(false)} footer={<><Button onClick={() => setNewFolder(false)}>取消</Button><Button variant="primary" disabled={!folderName.trim() || loading} onClick={createFolder}>创建</Button></>}><Field label="目录名称"><input autoFocus value={folderName} onChange={(e) => setFolderName(e.target.value)} placeholder="new-folder" /></Field></Modal>}
+      {newFolder && <Modal title="新建设备目录" subtitle={path} onClose={() => setNewFolder(false)} footer={<><Button onClick={() => setNewFolder(false)}>取消</Button><Button variant="primary" disabled={!folderName.trim() || loading} onClick={createFolder}>创建</Button></>}><form onSubmit={(event) => { event.preventDefault(); if (folderName.trim() && !loading) void createFolder(); }}><Field label="目录名称"><input autoFocus value={folderName} onChange={(e) => setFolderName(e.target.value)} placeholder="new-folder" /></Field></form></Modal>}
 
       {deleteTarget && <Modal title="永久删除设备端项目？" subtitle={`${activeDevice.name} · ${deleteTarget.path}`} onClose={() => setDeleteTarget(undefined)} footer={<><Button onClick={() => setDeleteTarget(undefined)}>取消</Button><Button variant="danger" disabled={loading} onClick={confirmDelete}>确认永久删除</Button></>}>
         <div className="danger-confirm"><ShieldAlert size={25} /><div><strong>这项操作无法通过本机回收站恢复</strong><p>{deleteTarget.kind === "directory" ? "目录及其内容将从设备端递归删除。" : "文件将从设备端永久删除。"}</p></div></div>

@@ -622,7 +622,7 @@ fn resolve_ports(request: &StartFridaRequest) -> Result<(u16, u16), ApiError> {
 }
 
 fn require_android(platform: Option<MobilePlatform>) -> Result<(), ApiError> {
-    if platform == Some(MobilePlatform::Ios) {
+    if platform.is_some_and(|value| value != MobilePlatform::Android) {
         return Err(ApiError::new(
             "frida_ios_not_implemented",
             "Managed Frida server lifecycle currently supports Android only; Mobius will not pretend to manage a jailbroken iOS launch",

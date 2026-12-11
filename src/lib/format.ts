@@ -16,6 +16,14 @@ export function shortTime(date = new Date()): string {
   return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(date);
 }
 
+export function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const platform = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform
+    || navigator.platform
+    || navigator.userAgent;
+  return /mac/i.test(platform);
+}
+
 export function commandKey(): string {
-  return navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl";
+  return isMacPlatform() ? "⌘" : "Ctrl";
 }

@@ -1,6 +1,7 @@
-import { AlertTriangle, ArrowDownToLine, ArrowRight, ArrowUpFromLine, Cable, CheckCircle2, CircleDot, Clock3, Globe2, KeyRound, LoaderCircle, Network as NetworkIcon, Plus, RefreshCw, Router, Trash2, Unplug, Usb } from "lucide-react";
+import { AlertTriangle, ArrowDownToLine, ArrowRight, ArrowUpFromLine, Cable, CheckCircle2, CircleDot, Clock3, Copy, Globe2, KeyRound, LoaderCircle, Network as NetworkIcon, Plus, RefreshCw, Router, Trash2, Unplug, Usb } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { writeClipboardText } from "../lib/clipboard";
 import { Button, Field, InlineNotice, Panel, StatusBadge, StatusDot, Tabs } from "../components/Ui";
 import type { ActivityItem, CreateIosPortTunnelRequest, Device, IosPortTunnel, IosPortTunnelDirection, IosPortTunnelTransport, IosSshSession, PortMapping, ToastMessage, ToolHealth } from "../types";
 
@@ -51,6 +52,7 @@ function AndroidNetworkWorkspace({ activeDevice, initialTab = "proxy", defaultPr
   const [proxyHost, setProxyHostState] = useState(networkPageCache.proxyHost ?? (defaultProxyHost === "127.0.0.1" ? "" : defaultProxyHost));
   const [proxyPort, setProxyPortState] = useState(networkPageCache.proxyPort ?? defaultProxyPort);
   const [proxyMode, setProxyModeState] = useState<"reverse" | "lan">(networkPageCache.proxyMode ?? (defaultProxyHost === "127.0.0.1" ? "reverse" : "lan"));
+  const [liveProxyValue, setLiveProxyValue] = useState<string>();
   const androidReady = activeDevice?.platform === "android" && activeDevice.state === "online";
   const activeDeviceIdRef = useRef(activeDevice?.id);
   const mappingRequestNumbers = useRef(new Map<string, number>());
@@ -99,7 +101,28 @@ function AndroidNetworkWorkspace({ activeDevice, initialTab = "proxy", defaultPr
     }
   };
 
-  useEffect(() => { void refreshMappings(); }, [activeDevice?.id, activeDevice?.platform, activeDevice?.state]);
+  useEffect(() => {
+    setLiveProxyValue(undefined);
+    void refreshMappings();
+  }, [activeDevice?.id, activeDevice?.platform, activeDevice?.state]);
+
+  const inspectLiveProxy = () => run(async () => {
+    if (!activeDevice || !androidReady) throw new Error("请选择一台在线 Android 设备");
+    const result = await api.shell(activeDevice.id, "settings get global http_proxy");
+    const raw = (result.stdout ?? "").trim();
+    const label = !raw || raw === "null" || raw === ":0" ? "未设置（直连）" : raw;
+    setLiveProxyValue(label);
+    notify("info", "当前 Android 系统代理", label);
+  });
+
+  const copyEndpoint = async (label: string, value: string) => {
+    try {
+      await writeClipboardText(value);
+      notify("success", `${label}已复制`, value);
+    } catch (error) {
+      notify("error", "复制失败", error instanceof Error ? error.message : String(error));
+    }
+  };
 
   const run = async (task: () => Promise<void>) => {
     const operationDeviceId = activeDevice?.id ?? "";
@@ -214,9 +237,10 @@ function AndroidNetworkWorkspace({ activeDevice, initialTab = "proxy", defaultPr
           <Field label="目标设备"><div className="input-like">{androidReady ? activeDevice.name : "请选择在线 Android 设备"}</div></Field>
           <div className="proxy-mode-picker"><button className={proxyMode === "reverse" ? "active" : ""} onClick={() => setProxyMode("reverse")}><Cable size={18} /><span><strong>USB 反向隧道</strong><small>推荐 · 本机同端口</small></span></button><button className={proxyMode === "lan" ? "active" : ""} onClick={() => setProxyMode("lan")}><NetworkIcon size={18} /><span><strong>局域网直连</strong><small>设备访问主机 IP</small></span></button></div>
           <div className="field-row">{proxyMode === "lan" && <Field label="测试主机 IP"><input value={proxyHost} onChange={(event) => setProxyHost(event.target.value)} placeholder="192.168.1.2" /></Field>}<Field label="Burp 监听端口"><input value={proxyPort} onChange={(event) => setProxyPort(event.target.value.replace(/\D/g, "").slice(0, 5))} inputMode="numeric" /></Field></div>
-          <div className="preset-row"><span>常用</span><button onClick={() => setProxyPort("8080")}>Burp 8080</button><button onClick={() => setProxyPort("8081")}>Burp 8081</button><button onClick={() => setProxyPort("8888")}>Charles 8888</button></div>
+          <div className="preset-row"><span>常用</span><button type="button" onClick={() => setProxyPort("8080")}>Burp 8080</button><button type="button" onClick={() => setProxyPort("9000")}>Reqable 9000</button><button type="button" onClick={() => setProxyPort("8888")}>Charles 8888</button><button type="button" onClick={() => setProxyPort("8081")}>mitm 8081</button></div>
+          {liveProxyValue !== undefined && <InlineNotice tone={liveProxyValue.includes("未设置") ? "info" : "warning"} title="设备当前 http_proxy">{liveProxyValue}</InlineNotice>}
           {proxyMode === "reverse" && <InlineNotice tone={matchingReverse ? "success" : "info"} title={matchingReverse ? "当前端口 Reverse 已活跃" : "当前端口尚未建立 Reverse"}>{matchingReverse ? `${proxyEndpoint} 已复用，再次点击不会重复创建。` : `当前设备共有 ${visibleMappings.length} 条映射。`} <button type="button" className="text-button" onClick={() => setTab("mapping")}>查看全部映射</button></InlineNotice>}
-          <div className="button-row proxy-actions">{proxyMode === "reverse" ? <><Button variant="primary" icon={busy ? <LoaderCircle className="spin" size={14} /> : <Cable size={14} />} disabled={!androidReady || busy} onClick={() => applyProxy(false)}>仅创建 Reverse</Button><Button disabled={!androidReady || busy} onClick={() => applyProxy(true)}>Reverse + 系统代理</Button><Button variant="ghost" disabled={!androidReady || busy} onClick={removeProxyReverse}>移除 Reverse</Button></> : <Button variant="primary" icon={busy ? <LoaderCircle className="spin" size={14} /> : <Globe2 size={14} />} disabled={!androidReady || busy} onClick={() => applyProxy(true)}>设置系统代理</Button>}<Button variant="ghost" disabled={!androidReady || busy} onClick={clearProxy}>恢复系统代理</Button></div>
+          <div className="button-row proxy-actions">{proxyMode === "reverse" ? <><Button variant="primary" icon={busy ? <LoaderCircle className="spin" size={14} /> : <Cable size={14} />} disabled={!androidReady || busy} onClick={() => applyProxy(false)}>仅创建 Reverse</Button><Button disabled={!androidReady || busy} onClick={() => applyProxy(true)}>Reverse + 系统代理</Button><Button variant="ghost" disabled={!androidReady || busy} onClick={removeProxyReverse}>移除 Reverse</Button></> : <Button variant="primary" icon={busy ? <LoaderCircle className="spin" size={14} /> : <Globe2 size={14} />} disabled={!androidReady || busy} onClick={() => applyProxy(true)}>设置系统代理</Button>}<Button variant="ghost" disabled={!androidReady || busy} onClick={inspectLiveProxy}>检测当前代理</Button><Button variant="ghost" disabled={!androidReady || busy} onClick={clearProxy}>恢复系统代理</Button></div>
         </div>
       </Panel>
       <Panel title={<><Router size={17} /> 生效检查</>} className="span-7">
@@ -240,7 +264,10 @@ function AndroidNetworkWorkspace({ activeDevice, initialTab = "proxy", defaultPr
         </div>
       </Panel>
       <Panel title="活跃映射" action={<button className="icon-button" aria-label="刷新映射" onClick={() => void refreshMappings()}><RefreshCw size={15} /></button>} className="span-8">
-        {visibleMappings.length ? <div className="mapping-list"><div className="mapping-head"><span>方向</span><span>监听端</span><span>目标端</span><span>状态</span><span /></div>{visibleMappings.map((mapping, index) => <div className="mapping-row" key={mapping.id ?? `${mapping.direction}-${index}`}><span><StatusBadge tone="info">{mapping.direction.toUpperCase()}</StatusBadge></span><code>{mapping.local}</code><code>{mapping.remote}</code><span className="inline-icon"><StatusDot status="success" /> 活跃</span><button className="icon-button danger-icon" onClick={() => removeMapping(mapping)} title="移除"><Trash2 size={15} /></button></div>)}</div> : <div className="quiet-state large"><Unplug size={25} /><strong>没有活跃映射</strong><span>映射只会创建在当前明确选择的 Android 设备上。</span></div>}
+        {visibleMappings.length ? <div className="mapping-list"><div className="mapping-head"><span>方向</span><span>监听端</span><span>目标端</span><span>状态</span><span /></div>{visibleMappings.map((mapping, index) => {
+          const hostAddr = mapping.local.startsWith("tcp:") ? `127.0.0.1:${mapping.local.slice(4)}` : mapping.local;
+          return <div className="mapping-row" key={mapping.id ?? `${mapping.direction}-${index}`}><span><StatusBadge tone="info">{mapping.direction.toUpperCase()}</StatusBadge></span><code>{mapping.local}</code><code>{mapping.remote}</code><span className="inline-icon"><StatusDot status="success" /> 活跃</span><span className="row-actions"><button type="button" className="icon-button" onClick={() => void copyEndpoint("监听地址", hostAddr)} title={`复制 ${hostAddr}`} aria-label={`复制 ${hostAddr}`}><Copy size={14} /></button><button type="button" className="icon-button danger-icon" onClick={() => removeMapping(mapping)} title="移除"><Trash2 size={15} /></button></span></div>;
+        })}</div> : <div className="quiet-state large"><Unplug size={25} /><strong>没有活跃映射</strong><span>映射只会创建在当前明确选择的 Android 设备上。</span></div>}
       </Panel>
     </div>}
   </div>;
@@ -386,7 +413,8 @@ function IosNetworkWorkspace({ device, iosSession, tools = [], onOpenIosFiles, n
       <Panel className="span-8" title="Mobius 管理的活跃隧道" action={<StatusBadge tone={tunnels.length ? "success" : "neutral"}>{tunnels.length} 条</StatusBadge>}>
         {tunnels.length ? <div className="mapping-list ios-tunnel-list"><div className="mapping-head"><span>通道</span><span>监听端</span><span>目标端</span><span>状态</span><span /></div>{tunnels.map((tunnel) => {
           const toDevice = tunnel.direction === "hostToDevice";
-          return <div className="mapping-row" key={tunnel.tunnelId}><span><StatusBadge tone={tunnel.transport === "iproxy" ? "info" : "purple"}>{tunnel.transport === "iproxy" ? "USB" : toDevice ? "SSH -L" : "SSH -R"}</StatusBadge></span><code>{toDevice ? `${tunnel.bindAddress}:${tunnel.hostPort}` : `iPhone:${tunnel.devicePort}`}</code><code>{toDevice ? `iPhone:${tunnel.devicePort}` : `${tunnel.bindAddress}:${tunnel.hostPort}`}</code><span className="inline-icon"><StatusDot status={tunnel.active ? "success" : "warning"} />{tunnel.active ? "活跃" : "已退出"}</span><button className="icon-button danger-icon" disabled={!!busy} onClick={() => void removeTunnel(tunnel)} title="停止并移除"><Trash2 size={15} /></button></div>;
+          const endpoint = `${tunnel.bindAddress}:${toDevice ? tunnel.hostPort : tunnel.devicePort}`;
+          return <div className="mapping-row" key={tunnel.tunnelId}><span><StatusBadge tone={tunnel.transport === "iproxy" ? "info" : "purple"}>{tunnel.transport === "iproxy" ? "USB" : toDevice ? "SSH -L" : "SSH -R"}</StatusBadge></span><code>{toDevice ? `${tunnel.bindAddress}:${tunnel.hostPort}` : `iPhone:${tunnel.devicePort}`}</code><code>{toDevice ? `iPhone:${tunnel.devicePort}` : `${tunnel.bindAddress}:${tunnel.hostPort}`}</code><span className="inline-icon"><StatusDot status={tunnel.active ? "success" : "warning"} />{tunnel.active ? "活跃" : "已退出"}</span><span className="row-actions"><button type="button" className="icon-button" onClick={() => void writeClipboardText(endpoint).then(() => notify("success", "隧道地址已复制", endpoint)).catch(() => notify("error", "复制失败"))} title={`复制 ${endpoint}`} aria-label={`复制 ${endpoint}`}><Copy size={14} /></button><button type="button" className="icon-button danger-icon" disabled={!!busy} onClick={() => void removeTunnel(tunnel)} title="停止并移除"><Trash2 size={15} /></button></span></div>;
         })}</div> : <div className="quiet-state large"><Unplug size={25} /><strong>没有由 Mobius 创建的隧道</strong><span>创建后可在这里查看方向、端口、进程和状态；退出应用时会自动清理。</span></div>}
         <div className="ios-tunnel-safety"><AlertTriangle size={14} /><span>仅管理本工具创建的 USB 或 SSH 隧道进程；不会关闭其他会话，也不会自动修改 iOS 系统代理。</span></div>
       </Panel>

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 — HarmonyOS packages, signature/config analysis & RE workbench upgrades
+
+- Fixed macOS borderless window dragging by switching the titlebar to `data-tauri-drag-region="deep"`, excluding window control clusters from drag handling, preventing brand icon ghost-dragging, and adding titlebar double-click maximize support via `toggleMaximize()`.
+- Added offline HarmonyOS package parsing for `.hap`, `.hsp`, and `.app` archives (Stage `module.json`, FA `config.json`, `pack.info`, binary `resources.index` Restool v1 & v2 string/media/profile resolution, native `libs/<abi>/*.so`, ArkTS `ets/*.abc`, AOT `an/`, `network_config.json`, abilities/extension abilities, and HAP Signing Block v2/v3 + `.p7b` provisioning profile extraction).
+- Added pure-Rust Android APK Signature Scheme v1/v2/v3/v3.1 certificate extraction and X.509 metadata/fingerprint parsing (SHA-256, SHA-1, MD5, Subject, Issuer, Serial, Validity, algorithms, self-signed flag), plus streaming package SHA-256 alongside MD5, with one-click copy on every field and summary.
+- Added structured security & manifest configuration analysis for Android (`debuggable`, `allowBackup`, `usesCleartextTraffic`, `networkSecurityConfig` user CA / cleartext / pin-set inspection, `Application` class / `appComponentFactory`, `sharedUserId`, `testOnly`, `extractNativeLibs`, `requestLegacyExternalStorage`), HarmonyOS (`debug`, `BackupExtensionAbility`, `network_config.json` cleartext & user CA trust, profile/APL/ACLs), and iOS (`NSAppTransportSecurity`, `UIFileSharingEnabled`, `LSApplicationQueriesSchemes`, `CFBundleURLTypes`).
+- Added searchable exported-component analysis (Android activities/services/receivers/providers & HarmonyOS abilities/extensions) with one-click ADB probe command copy (`am start` / `startservice` / `broadcast` / `content query`), plus Android installed-app `全部` / `用户` / `系统` scope filters and one-click `frida -U -f <package>` copy.
+- Upgraded reverse-engineering and pentest ergonomics across Workbench (copyable device ID/ABI facts strip & quick-jump bar), Network (`Reqable 9000` / `mitm 8081` presets, live Android `http_proxy` check, one-click endpoint copy), Files (RE quick path bookmarks, path copy, inline row copy/download), Debug (output keyword line filter, foreground Activity / proxy & network / SELinux & CA diagnostics, copyable Frida `frida-ps` & spawn commands), and Console (expanded read-only RE presets).
+- Parallelized toolchain health checks and Android/iOS device discovery, collapsing per-device Android property/root probes into a single `adb shell` call.
+
 ## 0.3.0 — Copy-first package analysis
 
 - Added offline APK/DEX protector, packer, and obfuscator signature detection with the reviewed Detect It Easy 3.21 CLI and rule database bundled for every release target.

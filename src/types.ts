@@ -131,7 +131,7 @@ export interface AppSettings {
   compactMode: boolean;
 }
 
-export type PackagePlatform = "android" | "ios";
+export type PackagePlatform = "android" | "ios" | "harmony";
 
 export interface PackagePermission {
   name: string;
@@ -142,18 +142,47 @@ export interface PackagePermission {
 }
 
 export interface PackageComponent {
-  kind: "activity" | "service" | "receiver" | "provider" | "extension" | "url-scheme" | "other";
+  kind: string;
   name: string;
   exported?: boolean;
   permission?: string;
+  authorities?: string;
+  actions?: string[];
+  schemes?: string[];
+}
+
+export type PackageConfigSeverity = "danger" | "warning" | "safe" | "info";
+
+export interface PackageConfigItem {
+  key: string;
+  label: string;
+  value: string;
+  severity: PackageConfigSeverity;
+  detail?: string;
 }
 
 export interface PackageSignature {
   scheme?: string;
+  schemes?: string[];
   subject?: string;
   issuer?: string;
   serialNumber?: string;
   sha256?: string;
+  sha1?: string;
+  md5?: string;
+  validFrom?: string;
+  validUntil?: string;
+  signatureAlgorithm?: string;
+  publicKeyAlgorithm?: string;
+  certificateCount?: number;
+  selfSigned?: boolean;
+  profileType?: string;
+  distributionType?: string;
+  apl?: string;
+  appFeature?: string;
+  developerId?: string;
+  allowedAcls?: string[];
+  codeSigned?: boolean;
 }
 
 export type PackageProtectionStatus = "detected" | "notDetected" | "inconclusive";
@@ -183,8 +212,10 @@ export interface PackageAnalysis {
   path: string;
   fileName: string;
   platform: PackagePlatform;
+  packageFormat?: string;
   fileSize: number;
   md5: string;
+  sha256?: string;
   packageName: string;
   appName: string;
   versionName?: string;
@@ -193,6 +224,7 @@ export interface PackageAnalysis {
   targetOsVersion?: string;
   architectures: string[];
   permissions: PackagePermission[];
+  configs?: PackageConfigItem[];
   components?: PackageComponent[];
   signature?: PackageSignature;
   protection?: PackageProtectionAnalysis;

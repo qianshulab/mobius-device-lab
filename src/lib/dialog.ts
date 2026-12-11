@@ -36,7 +36,7 @@ function browserFilePicker(): Promise<SelectedPackageFile | null> {
       }, 250);
     };
     input.type = "file";
-    input.accept = ".apk,.ipa,application/vnd.android.package-archive,application/octet-stream";
+    input.accept = ".apk,.ipa,.hap,.hsp,.app,application/vnd.android.package-archive,application/octet-stream";
     input.style.position = "fixed";
     input.style.left = "-10000px";
     input.addEventListener("change", () => {
@@ -56,8 +56,8 @@ export async function choosePackageFile(): Promise<SelectedPackageFile | null> {
   const selected = await open({
     multiple: false,
     directory: false,
-    title: "选择 Android APK 或 iOS IPA",
-    filters: [{ name: "移动应用包", extensions: ["apk", "ipa"] }],
+    title: "选择 Android APK、iOS IPA 或鸿蒙 HAP / HSP / APP",
+    filters: [{ name: "移动应用包", extensions: ["apk", "ipa", "hap", "hsp", "app"] }],
   });
   if (typeof selected !== "string") return null;
   return { path: selected, name: selected.split(/[\\/]/).pop() ?? selected };

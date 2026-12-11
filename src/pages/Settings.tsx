@@ -1,5 +1,5 @@
 import { AlertCircle, AppWindow, CheckCircle2, ChevronRight, FolderDown, Info, KeyRound, Laptop, Network, Palette, RefreshCw, Save, ShieldCheck, TerminalSquare, Wrench } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import packageMetadata from "../../package.json";
 import type { AppSettings, ToolHealth } from "../types";
 import { Button, Field, InlineNotice, Panel, StatusBadge, StatusDot } from "../components/Ui";
@@ -35,7 +35,14 @@ function configurationInputFor(toolId: string) {
 
 export default function SettingsPage({ settings, tools, group, onGroupChange, onSave, onRefreshTools }: SettingsProps) {
   const [draft, setDraft] = useState(settings);
+  const previousSettingsRef = useRef(settings);
   const dirty = JSON.stringify(draft) !== JSON.stringify(settings);
+
+  useEffect(() => {
+    const previous = previousSettingsRef.current;
+    previousSettingsRef.current = settings;
+    setDraft((current) => JSON.stringify(current) === JSON.stringify(previous) ? settings : current);
+  }, [settings]);
 
   const set = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => setDraft((current) => ({ ...current, [key]: value }));
   const locateToolConfiguration = (toolId: string) => {

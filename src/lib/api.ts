@@ -91,11 +91,13 @@ const mockRecordingSessions = new Map<string, { startedAtMs: number; destination
 const mockIosPortTunnels = new Map<string, IosPortTunnel>();
 
 interface WirePackageAnalysis {
-  platform: "android" | "ios";
+  platform: "android" | "ios" | "harmony";
+  packageFormat?: string;
   path: string;
   fileName: string;
   fileSize: number;
   md5: string;
+  sha256?: string;
   source: string;
   fallbackUsed: boolean;
   packageName?: string;
@@ -104,10 +106,14 @@ interface WirePackageAnalysis {
   versionCode?: string;
   minimumOsVersion?: string;
   targetSdkVersion?: string;
+  debuggable?: boolean;
   permissions: string[];
   usageDescriptions: Record<string, string>;
   architectures?: string[];
   icon?: { archivePath: string; mimeType: string; dataBase64: string; sizeBytes: number };
+  signature?: PackageAnalysis["signature"];
+  configs?: PackageAnalysis["configs"];
+  components?: PackageAnalysis["components"];
   protection?: PackageAnalysis["protection"];
   warnings: string[];
 }
@@ -130,8 +136,8 @@ interface WireAndroidExport {
 }
 
 function permissionRisk(name: string): PackagePermission["risk"] {
-  if (/(CAMERA|LOCATION|CONTACTS|CALENDAR|MICROPHONE|RECORD_AUDIO|SMS|CALL_LOG|PHONE|BLUETOOTH_CONNECT|BODY_SENSORS|USAGE_STATS|MANAGE_EXTERNAL_STORAGE)/i.test(name)) return "dangerous";
-  if (/(STORAGE|MEDIA_|NOTIFICATION|BIOMETRIC|FACE_ID|TRACKING|PHOTO|LOCAL_NETWORK)/i.test(name)) return "sensitive";
+  if (/(CAMERA|LOCATION|CONTACTS|CALENDAR|MICROPHONE|RECORD_AUDIO|SMS|CALL_LOG|PHONE|BLUETOOTH_CONNECT|BODY_SENSORS|USAGE_STATS|MANAGE_EXTERNAL_STORAGE|READ_PASTEBOARD|ACCESS_BIOMETRIC|APPROXIMATELY_LOCATION|READ_MEDIA|WRITE_MEDIA|GET_INSTALLED_BUNDLE_LIST|SYSTEM_FLOAT_WINDOW)/i.test(name)) return "dangerous";
+  if (/(STORAGE|MEDIA_|NOTIFICATION|BIOMETRIC|FACE_ID|TRACKING|PHOTO|LOCAL_NETWORK|INTERNET|GET_NETWORK_INFO|GET_WIFI_INFO|DISTRIBUTED_DATASYNC|KEEP_BACKGROUND_RUNNING)/i.test(name)) return "sensitive";
   return "normal";
 }
 
@@ -160,16 +166,22 @@ function normalizePackage(raw: WirePackageAnalysis): PackageAnalysis {
     path: raw.path,
     fileName: raw.fileName,
     platform: raw.platform,
+    packageFormat: raw.packageFormat,
     fileSize: raw.fileSize,
     md5: raw.md5,
+    sha256: raw.sha256,
     packageName: raw.packageName ?? "未识别",
     appName: raw.displayName ?? raw.fileName,
     versionName: raw.versionName,
     versionCode: raw.versionCode,
     minOsVersion: raw.minimumOsVersion,
     targetOsVersion: raw.targetSdkVersion,
+    debuggable: raw.debuggable,
     architectures: raw.architectures ?? [],
     permissions: normalizePermissions(raw),
+    configs: raw.configs ?? [],
+    components: raw.components ?? [],
+    signature: raw.signature,
     iconDataUrl: raw.icon ? `data:${raw.icon.mimeType};base64,${raw.icon.dataBase64}` : undefined,
     warnings: raw.warnings,
     source: raw.source,
@@ -188,20 +200,29 @@ async function md5BrowserFile(file: File) {
 }
 
 async function previewPackage(selection: SelectedPackageFile): Promise<PackageAnalysis> {
-  const platform = selection.name.toLowerCase().endsWith(".ipa") ? "ios" as const : "android" as const;
-  const appName = selection.name.replace(/\.(apk|ipa)$/i, "") || selection.name;
+  const lower = selection.name.toLowerCase();
+  const platform = lower.endsWith(".ipa")
+    ? "ios" as const
+    : /\.(hap|hsp|app)$/i.test(lower)
+      ? "harmony" as const
+      : "android" as const;
+  const packageFormat = selection.name.split(".").pop()?.toUpperCase();
+  const appName = selection.name.replace(/\.(apk|ipa|hap|hsp|app)$/i, "") || selection.name;
   const md5 = selection.browserFile ? await md5BrowserFile(selection.browserFile) : "仅桌面版计算";
   return {
     path: selection.path,
     fileName: selection.name,
     platform,
+    packageFormat,
     fileSize: selection.size ?? 0,
     md5,
     packageName: "等待桌面版解析",
     appName,
     architectures: [],
     permissions: [],
-    warnings: ["当前是浏览器界面预览：已读取真实文件名、大小和 MD5，但 APK/IPA 清单解析与安装只在 Mobius 桌面应用中执行。"],
+    configs: [],
+    components: [],
+    warnings: ["当前是浏览器界面预览：已读取真实文件名、大小和 MD5，但 APK/IPA/HAP 清单、签名与配置解析只在 Mobius 桌面应用中执行。"],
     source: "browserPreview",
     fallbackUsed: true,
     previewOnly: true,

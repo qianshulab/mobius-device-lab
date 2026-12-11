@@ -1,7 +1,8 @@
-import { Cable, Camera, ChevronRight, Clipboard, KeyRound, LoaderCircle, MonitorSmartphone, Pause, Play, RefreshCw, Search, ShieldCheck, Smartphone, Trash2, Usb, Video, Wifi } from "lucide-react";
+import { AppWindow, Cable, Camera, ChevronRight, Clipboard, Copy, FolderSync, KeyRound, LoaderCircle, MonitorSmartphone, Network, Pause, Play, RefreshCw, Search, ShieldCheck, Smartphone, TerminalSquare, Trash2, Usb, Video, Wifi } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, DeviceIdentity, EmptyState, Modal, Panel, StatusBadge, StatusDot, Tabs } from "../components/Ui";
 import { api } from "../lib/api";
+import { writeClipboardText } from "../lib/clipboard";
 import { chooseDirectory } from "../lib/dialog";
 import type { ActivityItem, AndroidScreenRecordingSession, AndroidScreenStream, Device, IosScreenCapability, MediaCaptureResult, ScreenFrame, ToastMessage, ToolHealth } from "../types";
 
@@ -104,7 +105,7 @@ interface DevicesProps {
   loading: boolean;
   onRefresh: () => void;
   onSelect: (id: string) => void;
-  onAction: (action: "scan" | "pair" | "connect" | "ios" | "scrcpy") => void;
+  onAction: (action: "scan" | "pair" | "connect" | "ios" | "scrcpy" | "apps" | "network" | "files" | "debug" | "console") => void;
   onForgetRegisteredIos: (id: string) => void;
   tools: ToolHealth[];
   mediaDirectory: string;
@@ -438,6 +439,15 @@ export default function Devices({ devices, activeDevice, loading, onRefresh, onS
             ? { dot: "success" as const, label: activeDevice.platform === "android" ? browserStreamPreview ? "布局预览" : androidStream ? "scrcpy 实时" : "画面采样" : "iOS 屏幕" }
             : { dot: "running" as const, label: "正在连接" };
 
+  const copyDeviceFact = async (label: string, value: string) => {
+    try {
+      await writeClipboardText(value);
+      notify("success", `${label}已复制`, value);
+    } catch (error) {
+      notify("error", "复制失败", error instanceof Error ? error.message : String(error));
+    }
+  };
+
   const screenWorkbench = (
     <Panel title={<><MonitorSmartphone size={17} /> 实时屏幕</>} action={<span className="panel-summary">固定纵向视图</span>} className="screen-panel">
       <div className="screen-workbench">
@@ -450,6 +460,12 @@ export default function Devices({ devices, activeDevice, loading, onRefresh, onS
         </div>
         <div className="screen-control-pane">
           <div className="screen-control-heading"><div><span>QUICK ACTIONS</span><strong>屏幕与媒体</strong></div><small>点击即可执行</small></div>
+          {activeDevice && <div className="workbench-facts">
+            <button type="button" title={`点击复制设备标识：${activeDevice.id}`} onClick={() => void copyDeviceFact("设备标识", activeDevice.id)}><span>ID</span><code>{activeDevice.id}</code><Copy size={11} /></button>
+            {activeDevice.architecture && <button type="button" title={`点击复制架构：${activeDevice.architecture}`} onClick={() => void copyDeviceFact("设备 ABI", activeDevice.architecture!)}><span>ABI</span><code>{activeDevice.architecture}</code><Copy size={11} /></button>}
+            <div><span>系统</span><strong>{activeDevice.platform === "android" ? "Android" : "iOS"} {activeDevice.osVersion}</strong></div>
+            <div><span>权限</span><StatusBadge tone={activeDevice.rooted || activeDevice.jailbroken ? "purple" : "neutral"}>{activeDevice.rooted ? "ROOT" : activeDevice.jailbroken ? "JAILBROKEN" : activeDevice.platform === "ios" ? "IOS" : "SHELL"}</StatusBadge></div>
+          </div>}
           {activeDevice || recordingRuntimeActive ? <div className={`screen-action-stack ${activeDevice?.platform ?? "android"}`}>
             {activeDevice?.platform === "android" && <button disabled={!androidReady || !scrcpyReady} onClick={() => onAction("scrcpy")}>
               <MonitorSmartphone />
@@ -472,6 +488,12 @@ export default function Devices({ devices, activeDevice, loading, onRefresh, onS
               {recordingSession ? <StatusBadge tone="warning">REC {recordingTime(recordingElapsed)}</StatusBadge> : <ChevronRight />}
             </button>}
           </div> : <div className="screen-action-empty"><MonitorSmartphone size={26} /><strong>屏幕操作将在连接后启用</strong><span>Android 会自动启动内嵌 scrcpy；已配对 iOS 会显示屏幕采样。</span></div>}
+          <div className="workbench-jumps">
+            <button type="button" onClick={() => onAction("apps")}><AppWindow size={13} /><span>包分析 / 安装</span></button>
+            <button type="button" onClick={() => onAction("network")}><Network size={13} /><span>抓包代理 / 隧道</span></button>
+            <button type="button" onClick={() => onAction("files")}><FolderSync size={13} /><span>远端文件</span></button>
+            <button type="button" onClick={() => onAction(activeDevice?.platform === "android" ? "console" : "debug")}><TerminalSquare size={13} /><span>{activeDevice?.platform === "android" ? "ADB Shell" : "Frida / 调试"}</span></button>
+          </div>
           <div className="connection-dock">
             <div className="connection-dock-heading"><span><strong>连接设备</strong><small>选择后仍回到当前工作台</small></span><button type="button" onClick={() => setDeviceManagerOpen(true)}>{devices.length ? `管理 ${devices.length} 台` : "设备管理"}</button></div>
             <div className="connection-shortcuts">

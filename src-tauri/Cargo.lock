@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "mobius-device-lab"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.2.17",
@@ -2000,6 +2000,7 @@ dependencies = [
  "plist",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",

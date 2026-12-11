@@ -36,15 +36,19 @@ const suggestedCommands = [
   { label: "设备信息", command: "getprop ro.product.model" },
   { label: "系统版本", command: "getprop ro.build.version.release" },
   { label: "CPU 架构", command: "getprop ro.product.cpu.abi" },
-  { label: "电池状态", command: "dumpsys battery" },
+  { label: "前台 Activity", command: "dumpsys activity top" },
   { label: "前台窗口", command: "dumpsys window windows" },
   { label: "用户应用", command: "pm list packages -3" },
+  { label: "当前 UID", command: "id" },
+  { label: "SELinux", command: "getenforce" },
   { label: "系统代理", command: "settings get global http_proxy" },
+  { label: "系统 CA 目录", command: "ls /system/etc/security/cacerts" },
+  { label: "监听端口", command: "netstat -tulnp" },
   { label: "网络路由", command: "ip route" },
   { label: "磁盘空间", command: "df -h" },
 ];
 
-const readOnlyCommand = /^(?:getprop(?:\s+[\w.\-]+)?|pm\s+list(?:\s+[^\s]+)*|ps(?:\s+[^\s]+)*|ip\s+(?:addr|route|link)(?:\s+[^\s]+)*|df(?:\s+[^\s]+)*|ls(?:\s+[^\s]+)*|id|whoami|uname(?:\s+[^\s]+)*|getenforce|settings\s+get\s+(?:global|secure|system)\s+[\w.\-]+|dumpsys\s+(?:battery|window(?:\s+windows)?|activity\s+activities|meminfo(?:\s+[\w.]+)?|package(?:\s+[\w.]+)?))$/;
+const readOnlyCommand = /^(?:getprop(?:\s+[\w.\-]+)?|pm\s+list(?:\s+[^\s]+)*|ps(?:\s+[^\s]+)*|ip\s+(?:addr|route|link)(?:\s+[^\s]+)*|netstat(?:\s+-[a-zA-Z]+)*|ss(?:\s+-[a-zA-Z]+)*|df(?:\s+[^\s]+)*|ls(?:\s+[^\s]+)*|id|whoami|uname(?:\s+[^\s]+)*|getenforce|settings\s+get\s+(?:global|secure|system)\s+[\w.\-]+|dumpsys\s+(?:battery|window(?:\s+windows)?|activity\s+(?:activities|top)|meminfo(?:\s+[\w.]+)?|package(?:\s+[\w.]+)?))$/;
 const shellControlSyntax = /[;&|><`$()\n\r]/;
 
 function outputText(entries: OutputEntry[], device: Device) {

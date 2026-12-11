@@ -562,6 +562,7 @@ pub struct StartFridaRequest {
 pub enum MobilePlatform {
     Android,
     Ios,
+    Harmony,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -571,6 +572,89 @@ pub struct PackageIcon {
     pub mime_type: String,
     pub data_base64: String,
     pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageSignatureInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
+    pub schemes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha1: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub md5: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature_algorithm: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_key_algorithm: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certificate_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_signed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distribution_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apl: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_feature: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub developer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_acls: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_signed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PackageConfigSeverity {
+    Danger,
+    Warning,
+    Safe,
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageConfigItem {
+    pub key: String,
+    pub label: String,
+    pub value: String,
+    pub severity: PackageConfigSeverity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageComponentInfo {
+    pub kind: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exported: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorities: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schemes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -632,10 +716,14 @@ pub struct AnalyzeMobilePackageRequest {
 #[serde(rename_all = "camelCase")]
 pub struct MobilePackageAnalysis {
     pub platform: MobilePlatform,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package_format: Option<String>,
     pub path: String,
     pub file_name: String,
     pub file_size: u64,
     pub md5: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     pub architectures: Vec<String>,
     pub source: String,
     pub fallback_used: bool,
@@ -651,10 +739,18 @@ pub struct MobilePackageAnalysis {
     pub minimum_os_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_sdk_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub debuggable: Option<bool>,
     pub permissions: Vec<String>,
     pub usage_descriptions: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<PackageIcon>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature: Option<PackageSignatureInfo>,
+    #[serde(default)]
+    pub configs: Vec<PackageConfigItem>,
+    #[serde(default)]
+    pub components: Vec<PackageComponentInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protection: Option<PackageProtectionAnalysis>,
     pub warnings: Vec<String>,

@@ -1,9 +1,10 @@
 import { Activity, AppWindow, Camera, Cable, ChevronDown, CircleStop, Command, FolderSync, HelpCircle, KeyRound, LoaderCircle, Menu, Minus, MonitorSmartphone, Network, PanelLeftClose, Play, RefreshCw, Search, Settings as SettingsIcon, Smartphone, Sparkles, Square, TerminalSquare, Trash2, Wifi, Wrench, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
+import packageMetadata from "../package.json";
 import { api } from "./lib/api";
 import { chooseBinaryFile } from "./lib/dialog";
-import { commandKey, shortTime } from "./lib/format";
+import { commandKey, isMacPlatform, shortTime } from "./lib/format";
 import type { ActivityItem, AppSettings, Device, FridaServerResult, IosFridaServerResult, IosSshSession, PageKey, ToastMessage, ToolchainConfiguration, ToolHealth } from "./types";
 import { Button, DeviceIdentity, Field, InlineNotice, Modal, StatusBadge, StatusDot, ToastStack } from "./components/Ui";
 import Devices from "./pages/Devices";
@@ -103,11 +104,15 @@ type UtilityModal = "activity" | "help" | null;
 
 async function windowAction(action: "minimize" | "maximize" | "close") {
   if (!("__TAURI_INTERNALS__" in window)) return;
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  const appWindow = getCurrentWindow();
-  if (action === "minimize") await appWindow.minimize();
-  else if (action === "maximize") await appWindow.toggleMaximize();
-  else await appWindow.close();
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const appWindow = getCurrentWindow();
+    if (action === "minimize") await appWindow.minimize();
+    else if (action === "maximize") await appWindow.toggleMaximize();
+    else await appWindow.close();
+  } catch {
+    // Ignore transient window lifecycle errors when closing or toggling state.
+  }
 }
 
 export default function App() {
@@ -155,7 +160,13 @@ export default function App() {
   const activeIosSshSession = activeDevice ? iosSshSessions[activeDevice.id] : undefined;
   const activeAndroidFridaResult = activeDevice ? androidFridaResults[activeDevice.id] : undefined;
   const activeIosFridaResult = activeDevice ? iosFridaResults[activeDevice.id] : undefined;
-  const macPlatform = navigator.platform.toLowerCase().includes("mac");
+  const macPlatform = useMemo(isMacPlatform, []);
+  const manualIosEndpointsRef = useRef(manualIosEndpoints);
+  manualIosEndpointsRef.current = manualIosEndpoints;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const devicePollInFlightRef = useRef(false);
+  const startupInitializedRef = useRef(false);
 
   const notify = useCallback((type: ToastMessage["type"], title: string, detail?: string) => {
     const id = Date.now() + Math.random();
@@ -217,41 +228,55 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     setLoading(true);
-    const [deviceResult, toolResult] = await Promise.allSettled([api.devices(), api.toolHealth()]);
-    if (deviceResult.status === "fulfilled") {
-      setDevices(deviceResult.value);
-      const combined = mergeDevices(deviceResult.value, manualIosEndpoints);
-      setActiveId((current) => current && combined.some((device) => device.id === current) ? current : combined.find((device) => device.state === "online")?.id ?? combined.find((device) => device.state === "registered")?.id);
-    } else notify("error", "设备检测失败", String(deviceResult.reason));
-    if (toolResult.status === "fulfilled") {
-      setTools(toolResult.value);
-      setToolHealthFailed(false);
-    } else {
-      setToolHealthFailed(true);
-      notify("error", "工具链检测失败", String(toolResult.reason));
+    devicePollInFlightRef.current = true;
+    try {
+      const [deviceResult, toolResult] = await Promise.allSettled([api.devices(), api.toolHealth()]);
+      if (deviceResult.status === "fulfilled") {
+        setDevices(deviceResult.value);
+        const combined = mergeDevices(deviceResult.value, manualIosEndpointsRef.current);
+        setActiveId((current) => current && combined.some((device) => device.id === current) ? current : combined.find((device) => device.state === "online")?.id ?? combined.find((device) => device.state === "registered")?.id);
+      } else notify("error", "设备检测失败", String(deviceResult.reason));
+      if (toolResult.status === "fulfilled") {
+        setTools(toolResult.value);
+        setToolHealthFailed(false);
+      } else {
+        setToolHealthFailed(true);
+        notify("error", "工具链检测失败", String(toolResult.reason));
+      }
+    } finally {
+      devicePollInFlightRef.current = false;
+      setLoading(false);
     }
-    setLoading(false);
-  }, [manualIosEndpoints, notify]);
+  }, [notify]);
 
   const refreshDevicesQuietly = useCallback(async () => {
-    if (document.hidden) return;
+    if (document.hidden || devicePollInFlightRef.current) return;
+    devicePollInFlightRef.current = true;
     try {
       const discovered = await api.devices();
       setDevices(discovered);
-      const combined = mergeDevices(discovered, manualIosEndpoints);
-      setActiveId((current) => current && combined.some((device) => device.id === current) ? current : combined.find((device) => device.state === "online")?.id ?? combined[0]?.id);
+      const combined = mergeDevices(discovered, manualIosEndpointsRef.current);
+      setActiveId((current) => current && combined.some((device) => device.id === current) ? current : combined.find((device) => device.state === "online")?.id ?? combined.find((device) => device.state === "registered")?.id ?? combined[0]?.id);
     } catch {
       // Background hot-plug polling is intentionally quiet; an explicit refresh reports errors.
+    } finally {
+      devicePollInFlightRef.current = false;
     }
-  }, [manualIosEndpoints]);
+  }, []);
 
   useEffect(() => {
+    if (startupInitializedRef.current) return;
+    startupInitializedRef.current = true;
     void (async () => {
-      try { await api.configureToolchain(configuredToolchain(settings)); }
+      try { await api.configureToolchain(configuredToolchain(settingsRef.current)); }
       catch (error) { notify("warning", "工具链配置未应用", error instanceof Error ? error.message : String(error)); }
       await refresh();
     })();
-  }, [refresh]);
+  }, [notify, refresh]);
+
+  useEffect(() => {
+    document.body.classList.toggle("compact", settings.compactMode);
+  }, [settings.compactMode]);
 
   useEffect(() => {
     localStorage.setItem(workspaceStorageKey, JSON.stringify({ activeId, collapsed }));
@@ -413,12 +438,15 @@ export default function App() {
     else if (activeDevice.platform !== "android") notify("info", "此操作目前仅支持 Android 设备");
     else setModal(action);
   };
-  const deviceAction = (action: "connect" | "pair" | "scan" | "ios" | "scrcpy" | "files" | "console" | "frida") => {
+  const deviceAction = (action: "connect" | "pair" | "scan" | "ios" | "scrcpy" | "files" | "console" | "frida" | "apps" | "network" | "debug") => {
     if (action === "connect") openDevices("manual");
     else if (action === "pair") openDevices("pair");
     else if (action === "scan") openDevices("legacy");
     else if (action === "ios") openDevices("ios");
     else if (action === "files") navigate("files");
+    else if (action === "apps") openApps("package");
+    else if (action === "network") openNetwork("proxy");
+    else if (action === "debug") openDebug("instrumentation");
     else if (action === "console") openDebug("shell");
     else if (action === "scrcpy" && activeDevice?.platform === "android") setModal("scrcpy");
     else quickAction(action);
@@ -538,17 +566,24 @@ export default function App() {
   else if (page === "debug") content = <DebugPage key={`${debugIntent}-${consoleSeed}`} initialView={debugIntent} initialCommand={consoleSeed} activeDevice={activeDevice} androidFridaResult={activeAndroidFridaResult} onAndroidFridaResultChange={(result) => { if (!activeDevice) return; setAndroidFridaResults((current) => { const next = { ...current }; if (result) next[activeDevice.id] = result; else delete next[activeDevice.id]; return next; }); }} iosSession={activeIosSshSession} iosFridaResult={activeIosFridaResult} onIosFridaResultChange={(result) => { if (!activeDevice) return; setIosFridaResults((current) => { const next = { ...current }; if (result) next[activeDevice.id] = result; else delete next[activeDevice.id]; return next; }); }} onOpenIosFiles={() => navigate("files")} onRefresh={refresh} onAction={quickAction} notify={notify} record={record} />;
   else content = <SettingsPage settings={settings} tools={tools} group={settingsGroup} onGroupChange={setSettingsGroup} onRefreshTools={refresh} onSave={(next) => { void (async () => { try { await api.configureToolchain(configuredToolchain(next)); setSettings(next); localStorage.setItem("mobius.settings", JSON.stringify(next)); document.body.classList.toggle("compact", next.compactMode); await refresh(); notify("success", "设置与工具链已保存"); } catch (error) { notify("error", "工具链配置无效", error instanceof Error ? error.message : String(error)); } })(); }} />;
 
+  const handleTitlebarDoubleClick = (event: ReactMouseEvent<HTMLElement>) => {
+    if (!macPlatform || event.button !== 0) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('button, a, input, select, textarea, label, [role="button"], [data-tauri-drag-region="false"]')) return;
+    void windowAction("maximize");
+  };
+
   return (
     <div className={`app-shell ${collapsed ? "sidebar-collapsed" : ""} ${settings.compactMode ? "compact" : ""}`}>
-      <header className="titlebar" data-tauri-drag-region>
-        {macPlatform && <div className="mac-window-controls">
-          <button className="mac-close" aria-label="关闭窗口" onClick={() => void windowAction("close")}><X size={8} /></button>
-          <button className="mac-minimize" aria-label="最小化窗口" onClick={() => void windowAction("minimize")}><Minus size={8} /></button>
-          <button className="mac-maximize" aria-label="最大化窗口" onClick={() => void windowAction("maximize")}><Square size={7} /></button>
+      <header className="titlebar" data-tauri-drag-region="deep" onDoubleClick={handleTitlebarDoubleClick}>
+        {macPlatform && <div className="mac-window-controls" data-tauri-drag-region="false">
+          <button type="button" className="mac-close" aria-label="关闭窗口" onClick={() => void windowAction("close")}><X size={8} /></button>
+          <button type="button" className="mac-minimize" aria-label="最小化窗口" onClick={() => void windowAction("minimize")}><Minus size={8} /></button>
+          <button type="button" className="mac-maximize" aria-label="最大化窗口" onClick={() => void windowAction("maximize")}><Square size={7} /></button>
         </div>}
-        <div className="titlebar-brand"><img src="/brand/mobius-mark.png" alt="" /><span>Mobius</span><small>DEVICE LAB</small></div>
-        <div className="titlebar-center"><button className="command-trigger" aria-haspopup="dialog" onClick={() => setPaletteOpen(true)}><Search size={14} /><span>搜索设备、操作或设置</span><kbd>{commandKey()} K</kbd></button></div>
-        <div className="titlebar-actions"><button className="icon-button" aria-label="打开活动记录" title="活动记录" onClick={() => setUtilityModal("activity")}><Activity size={16} /></button><button className="icon-button" aria-label="打开帮助" title="帮助与快捷键" onClick={() => setUtilityModal("help")}><HelpCircle size={16} /></button>{!macPlatform && <div className="window-controls"><button aria-label="最小化窗口" onClick={() => void windowAction("minimize")}><Minus size={14} /></button><button aria-label="最大化窗口" onClick={() => void windowAction("maximize")}><Square size={11} /></button><button className="window-close" aria-label="关闭窗口" onClick={() => void windowAction("close")}><X size={14} /></button></div>}</div>
+        <div className="titlebar-brand"><img src="/brand/mobius-mark.png" alt="" draggable={false} /><span>Mobius</span><small>DEVICE LAB</small></div>
+        <div className="titlebar-center"><button type="button" className="command-trigger" aria-haspopup="dialog" onClick={() => setPaletteOpen(true)}><Search size={14} /><span>搜索设备、操作或设置</span><kbd>{commandKey()} K</kbd></button></div>
+        <div className="titlebar-actions"><button type="button" className="icon-button" aria-label="打开活动记录" title="活动记录" onClick={() => setUtilityModal("activity")}><Activity size={16} /></button><button type="button" className="icon-button" aria-label="打开帮助" title="帮助与快捷键" onClick={() => setUtilityModal("help")}><HelpCircle size={16} /></button>{!macPlatform && <div className="window-controls" data-tauri-drag-region="false"><button type="button" aria-label="最小化窗口" onClick={() => void windowAction("minimize")}><Minus size={14} /></button><button type="button" aria-label="最大化窗口" onClick={() => void windowAction("maximize")}><Square size={11} /></button><button type="button" className="window-close" aria-label="关闭窗口" onClick={() => void windowAction("close")}><X size={14} /></button></div>}</div>
       </header>
 
       <aside className="sidebar">
@@ -626,7 +661,7 @@ export default function App() {
       {utilityModal === "activity" && <Modal title="活动记录" subtitle="本次 Mobius 会话中的操作与错误" width={680} onClose={() => setUtilityModal(null)} footer={<><Button icon={<Trash2 size={14} />} disabled={!activities.length} onClick={() => setActivities([])}>清空记录</Button><Button variant="primary" onClick={() => setUtilityModal(null)}>完成</Button></>}>
         {activities.length ? <div className="utility-activity-list">{activities.map((item) => <div key={item.id}><StatusDot status={item.status} /><span><strong>{item.title}</strong><small>{item.detail}</small></span><time>{item.at}</time></div>)}</div> : <div className="utility-empty"><Activity size={24} /><strong>还没有操作记录</strong><span>连接、传输、代理、截图和调试操作会显示在这里。</span></div>}
       </Modal>}
-      {utilityModal === "help" && <Modal title="快捷使用" subtitle="Mobius Device Lab 0.1 Preview" width={660} onClose={() => setUtilityModal(null)} footer={<Button variant="primary" onClick={() => setUtilityModal(null)}>知道了</Button>}>
+      {utilityModal === "help" && <Modal title="快捷使用" subtitle={`Mobius Device Lab ${packageMetadata.version}`} width={660} onClose={() => setUtilityModal(null)} footer={<Button variant="primary" onClick={() => setUtilityModal(null)}>知道了</Button>}>
         <div className="help-grid">
           <section><h3>全局快捷键</h3><div><kbd>{commandKey()} K</kbd><span>搜索设备与常用操作</span></div>{navigation.map((item) => <div key={item.id}><kbd>{commandKey()} {item.shortcut}</kbd><span>打开{item.label}</span></div>)}</section>
           <section><h3>最短路径</h3><div><kbd>工作台</kbd><span>投屏、连接、截图和录屏</span></div><div><kbd>应用</kbd><span>拖入 APK / IPA 后解析与安装</span></div><div><kbd>文件</kbd><span>Android ADB 或 iOS SSH 管理</span></div><div><kbd>网络</kbd><span>Reverse 与系统代理分别控制</span></div><div><kbd>调试</kbd><span>系统结果、Shell 与 Frida</span></div></section>

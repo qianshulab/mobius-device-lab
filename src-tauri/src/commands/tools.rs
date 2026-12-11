@@ -94,103 +94,122 @@ pub async fn configure_toolchain(
 #[tauri::command]
 pub async fn get_tool_health() -> ApiResult<Vec<ToolHealth>> {
     blocking_api(|| {
-        let tools = TOOL_SPECS
-            .iter()
-            .map(|spec| {
-                let resolved = match if spec.id == "diec" {
-                    toolchain::resolve_bundled_tool(spec.id)
-                } else {
-                    toolchain::resolve_tool(spec.id)
-                } {
-                    Ok(resolved) => resolved,
-                    Err(error) => {
-                        return ToolHealth {
-                            id: spec.id.to_string(),
-                            name: spec.name.to_string(),
-                            version: None,
-                            state: "missing".into(),
-                            path: None,
-                            source: None,
-                            purpose: spec.purpose.to_string(),
-                            required: spec.required,
-                            install_hint: spec.install_hint.to_string(),
-                            hint: Some(error.message),
-                        };
-                    }
-                };
-                let common = |version, state, hint| ToolHealth {
-                    id: spec.id.to_string(),
-                    name: spec.name.to_string(),
-                    version,
-                    state,
-                    path: Some(resolved.path.to_string_lossy().into_owned()),
-                    source: Some(resolved.source.as_str().to_string()),
-                    purpose: spec.purpose.to_string(),
-                    required: spec.required,
-                    install_hint: spec.install_hint.to_string(),
-                    hint,
-                };
-
-                if spec.id == "diec"
-                    && toolchain::validate_bundled_die_database(&resolved.path).is_err()
-                {
-                    return common(
-                        None,
-                        "warning".into(),
-                        Some("The bundled Detect It Easy signature database is missing".into()),
-                    );
-                }
-
-                // The bundled SFTP entry point has a deterministic -V flag.
-                // A developer-selected OpenSSH scp fallback has no portable
-                // version flag, so keep it healthy after path validation.
-                let version_args =
-                    if spec.id == "scp" && resolved.source != toolchain::ToolSource::Bundled {
-                        None
-                    } else {
-                        spec.version_args
-                    };
-                let Some(raw_args) = version_args else {
-                    return common(None, "ready".into(), None);
-                };
-                let args = raw_args
-                    .iter()
-                    .map(|arg| (*arg).to_string())
-                    .collect::<Vec<_>>();
-                let environment = toolchain::bundled_tool_environment(spec.id, &resolved.path);
-                match run_process_at_with_env(
-                    spec.id,
-                    &resolved.path,
-                    &args,
-                    VERSION_TIMEOUT,
-                    &[],
-                    &environment,
-                ) {
-                    Ok(output) if output.exit_code == Some(0) && !output.timed_out => {
-                        let text = if output.stdout.is_empty() {
-                            output.stderr
-                        } else {
-                            output.stdout
-                        };
-                        common(first_meaningful_line(&text), "ready".into(), None)
-                    }
-                    Ok(output) => {
-                        let warning = if output.timed_out {
-                            "Version check timed out".to_string()
-                        } else if output.stderr.is_empty() {
-                            format!("Version check exited with status {:?}", output.exit_code)
-                        } else {
-                            output.stderr
-                        };
-                        common(None, "warning".into(), Some(warning))
-                    }
-                    Err(error) => common(None, "warning".into(), Some(error.message)),
-                }
-            })
-            .collect();
+        let tools = std::thread::scope(|scope| {
+            let handles = TOOL_SPECS
+                .iter()
+                .map(|spec| scope.spawn(move || inspect_tool(spec)))
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .zip(TOOL_SPECS.iter())
+                .map(|(handle, spec)| {
+                    handle.join().unwrap_or_else(|_| ToolHealth {
+                        id: spec.id.to_string(),
+                        name: spec.name.to_string(),
+                        version: None,
+                        state: "warning".into(),
+                        path: None,
+                        source: None,
+                        purpose: spec.purpose.to_string(),
+                        required: spec.required,
+                        install_hint: spec.install_hint.to_string(),
+                        hint: Some("Tool version check worker exited unexpectedly".into()),
+                    })
+                })
+                .collect()
+        });
         Ok(tools)
     })
     .await
+}
+
+fn inspect_tool(spec: &ToolSpec) -> ToolHealth {
+    let resolved = match if spec.id == "diec" {
+        toolchain::resolve_bundled_tool(spec.id)
+    } else {
+        toolchain::resolve_tool(spec.id)
+    } {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            return ToolHealth {
+                id: spec.id.to_string(),
+                name: spec.name.to_string(),
+                version: None,
+                state: "missing".into(),
+                path: None,
+                source: None,
+                purpose: spec.purpose.to_string(),
+                required: spec.required,
+                install_hint: spec.install_hint.to_string(),
+                hint: Some(error.message),
+            };
+        }
+    };
+    let common = |version, state, hint| ToolHealth {
+        id: spec.id.to_string(),
+        name: spec.name.to_string(),
+        version,
+        state,
+        path: Some(resolved.path.to_string_lossy().into_owned()),
+        source: Some(resolved.source.as_str().to_string()),
+        purpose: spec.purpose.to_string(),
+        required: spec.required,
+        install_hint: spec.install_hint.to_string(),
+        hint,
+    };
+
+    if spec.id == "diec" && toolchain::validate_bundled_die_database(&resolved.path).is_err() {
+        return common(
+            None,
+            "warning".into(),
+            Some("The bundled Detect It Easy signature database is missing".into()),
+        );
+    }
+
+    // The bundled SFTP entry point has a deterministic -V flag.
+    // A developer-selected OpenSSH scp fallback has no portable
+    // version flag, so keep it healthy after path validation.
+    let version_args = if spec.id == "scp" && resolved.source != toolchain::ToolSource::Bundled {
+        None
+    } else {
+        spec.version_args
+    };
+    let Some(raw_args) = version_args else {
+        return common(None, "ready".into(), None);
+    };
+    let args = raw_args
+        .iter()
+        .map(|arg| (*arg).to_string())
+        .collect::<Vec<_>>();
+    let environment = toolchain::bundled_tool_environment(spec.id, &resolved.path);
+    match run_process_at_with_env(
+        spec.id,
+        &resolved.path,
+        &args,
+        VERSION_TIMEOUT,
+        &[],
+        &environment,
+    ) {
+        Ok(output) if output.exit_code == Some(0) && !output.timed_out => {
+            let text = if output.stdout.is_empty() {
+                output.stderr
+            } else {
+                output.stdout
+            };
+            common(first_meaningful_line(&text), "ready".into(), None)
+        }
+        Ok(output) => {
+            let warning = if output.timed_out {
+                "Version check timed out".to_string()
+            } else if output.stderr.is_empty() {
+                format!("Version check exited with status {:?}", output.exit_code)
+            } else {
+                output.stderr
+            };
+            common(None, "warning".into(), Some(warning))
+        }
+        Err(error) => common(None, "warning".into(), Some(error.message)),
+    }
 }
 
 fn first_meaningful_line(value: &str) -> Option<String> {

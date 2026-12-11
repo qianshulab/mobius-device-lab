@@ -1,6 +1,7 @@
-import { Activity, CheckCircle2, ChevronRight, CircleStop, Clipboard, Code2, Cpu, FileUp, KeyRound, Link2, LoaderCircle, Play, Power, RefreshCw, RotateCcw, ScrollText, Smartphone, TerminalSquare, Trash2, Wrench } from "lucide-react";
+import { Activity, CheckCircle2, ChevronRight, CircleStop, Clipboard, Code2, Copy, Cpu, FileUp, Globe, KeyRound, Layers, Link2, LoaderCircle, Play, Power, RefreshCw, RotateCcw, ScrollText, Search, ShieldCheck, Smartphone, TerminalSquare, Trash2, Wrench, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { writeClipboardText } from "../lib/clipboard";
 import { chooseBinaryFile } from "../lib/dialog";
 import { Button, EmptyState, InlineNotice, Modal, Panel, StatusBadge, StatusDot, Tabs } from "../components/Ui";
 import type { ActivityItem, Device, FridaServerResult, IosDeviceAction, IosDeviceActionConfirmation, IosDiagnosticKind, IosDiagnosticToolStatus, IosFridaServerResult, IosHostDiagnosticKind, IosSshSession, ToastMessage } from "../types";
@@ -8,7 +9,7 @@ import ConsolePage from "./Console";
 
 export type DebugView = "instrumentation" | "system" | "shell";
 type IosToolSource = "host" | "ssh";
-type SystemBusyKey = "properties" | "processes" | "reboot" | "ios-overview" | "ios-processes" | "ios-tools" | "ios-syslog" | "ios-respring" | "ios-reboot" | `ios-host-${IosHostDiagnosticKind}`;
+type SystemBusyKey = "properties" | "processes" | "top-activity" | "network-proxy" | "security-env" | "reboot" | "ios-overview" | "ios-processes" | "ios-tools" | "ios-syslog" | "ios-respring" | "ios-reboot" | `ios-host-${IosHostDiagnosticKind}`;
 
 interface DebugProps {
   activeDevice?: Device;
@@ -33,6 +34,7 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
   const [rebootConfirm, setRebootConfirm] = useState(false);
   const [iosActionConfirm, setIosActionConfirm] = useState<IosDeviceActionConfirmation>();
   const [androidFridaBusy, setAndroidFridaBusy] = useState(false);
+  const [resultFilter, setResultFilter] = useState("");
   const [systemResult, setSystemResult] = useState<{ label: string; command: string; output: string; error?: string; duration?: number; at: string; running?: boolean; source?: string; tools?: IosDiagnosticToolStatus[]; warnings?: string[] }>();
   const systemRequest = useRef(0);
   const androidReady = activeDevice?.platform === "android" && activeDevice.state === "online";
@@ -57,6 +59,7 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
   useEffect(() => {
     systemRequest.current += 1;
     setSystemResult(undefined);
+    setResultFilter("");
     setSystemBusy(undefined);
     setRebootConfirm(false);
     setIosActionConfirm(undefined);
@@ -75,12 +78,13 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
     return () => window.clearTimeout(timer);
   }, [iosActionConfirm]);
 
-  const runSystemAction = async (id: "properties" | "processes" | "reboot", label: string, command: string) => {
+  const runSystemAction = async (id: "properties" | "processes" | "top-activity" | "network-proxy" | "security-env" | "reboot", label: string, command: string) => {
     if (!androidReady || !activeDevice || systemBusy) return;
     const target = activeDevice;
     const request = ++systemRequest.current;
     const started = performance.now();
     setSystemBusy(id);
+    setResultFilter("");
     setSystemResult({ label, command, output: "", at: new Date().toLocaleTimeString("zh-CN"), running: true });
     record(`开始${label}`, `${target.name} · ${command}`, "info");
     try {
@@ -235,20 +239,37 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
     }
   };
 
+  const trimmedResultFilter = resultFilter.trim().toLowerCase();
+  const outputLines = systemResult?.output ? systemResult.output.split(/\r?\n/) : [];
+  const filteredOutputLines = trimmedResultFilter
+    ? outputLines.filter((line) => line.toLowerCase().includes(trimmedResultFilter))
+    : outputLines;
+  const displayedOutput = trimmedResultFilter ? filteredOutputLines.join("\n") : (systemResult?.output ?? "");
+
   const copySystemResult = async () => {
     if (!systemResult) return;
     try {
       const toolText = systemResult.tools?.map((tool) => `${tool.available ? "[可用]" : "[未检测到]"}${tool.running === true ? "[运行中]" : tool.running === false ? "[未运行]" : ""} ${tool.name}${tool.path ? ` · ${tool.path}` : ""}${tool.version ? ` · ${tool.version}` : ""}`).join("\n");
-      await navigator.clipboard.writeText([systemResult.command, systemResult.source, systemResult.output, toolText, systemResult.warnings?.join("\n"), systemResult.error].filter(Boolean).join("\n"));
-      notify("success", "结果已复制");
+      await writeClipboardText([systemResult.command, systemResult.source, displayedOutput, toolText, systemResult.warnings?.join("\n"), systemResult.error].filter(Boolean).join("\n"));
+      notify("success", trimmedResultFilter ? "已复制筛选结果" : "结果已复制");
     } catch {
       notify("warning", "无法复制结果", "请直接在结果区域中选择文本复制。");
+    }
+  };
+
+  const copyQuickText = async (label: string, value: string) => {
+    try {
+      await writeClipboardText(value);
+      notify("success", `${label}已复制`, value);
+    } catch {
+      notify("warning", `无法复制${label}`, value);
     }
   };
 
   const clearSystemResult = () => {
     systemRequest.current += 1;
     setSystemResult(undefined);
+    setResultFilter("");
     setSystemBusy(undefined);
   };
 
@@ -285,7 +306,14 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
       </Panel>
       <Panel className="span-5" title="当前会话资源">
         <div className="resource-row"><div><StatusDot status={androidFridaResult?.active ? "running" : "muted"} /><span><strong>{androidFridaResult?.active ? `PID ${androidFridaResult.pid ?? "—"}` : "Server"}</strong><small>{androidFridaResult?.active ? `${androidFridaResult.listenAddress ?? "127.0.0.1"}:${androidFridaResult.hostPort ?? "—"} → 设备 ${androidFridaResult.devicePort ?? "—"}` : "尚未由 Mobius 启动"}</small></span></div><Button variant="ghost" icon={androidFridaBusy ? <LoaderCircle className="spin" size={14} /> : <CircleStop size={14} />} disabled={!androidFridaResult?.active || androidFridaBusy} onClick={() => void stopAndroidFrida()}>停止并清理</Button></div>
-        {androidFridaResult?.active && <div className="debug-facts"><div><Code2 size={14} /><span><strong>{androidFridaResult.remotePath}</strong><small>设备端中性路径</small></span></div><div><Link2 size={14} /><span><strong>{androidFridaResult.mapping?.local ?? `tcp:${androidFridaResult.hostPort ?? "—"}`}</strong><small>ADB Forward → {androidFridaResult.mapping?.remote ?? `tcp:${androidFridaResult.devicePort ?? "—"}`}</small></span></div></div>}
+        {androidFridaResult?.active && <>
+          <div className="debug-facts"><div><Code2 size={14} /><span><strong>{androidFridaResult.remotePath}</strong><small>设备端中性路径</small></span></div><div><Link2 size={14} /><span><strong>{androidFridaResult.mapping?.local ?? `tcp:${androidFridaResult.hostPort ?? "—"}`}</strong><small>ADB Forward → {androidFridaResult.mapping?.remote ?? `tcp:${androidFridaResult.devicePort ?? "—"}`}</small></span></div></div>
+          {androidFridaResult.hostPort && <div className="frida-quick-cmds">
+            <Button variant="ghost" icon={<Copy size={12} />} onClick={() => void copyQuickText("连接地址", `${androidFridaResult.listenAddress ?? "127.0.0.1"}:${androidFridaResult.hostPort}`)}>复制地址</Button>
+            <Button variant="ghost" icon={<TerminalSquare size={12} />} onClick={() => void copyQuickText("frida-ps 命令", `frida-ps -H ${androidFridaResult.listenAddress ?? "127.0.0.1"}:${androidFridaResult.hostPort} -ai`)}>复制 frida-ps</Button>
+            <Button variant="ghost" icon={<Code2 size={12} />} onClick={() => void copyQuickText("Frida 注入模板", `frida -H ${androidFridaResult.listenAddress ?? "127.0.0.1"}:${androidFridaResult.hostPort} -f <package>`)}>复制注入模板</Button>
+          </div>}
+        </>}
         <div className="debug-policy"><Code2 size={17} /><div><strong>远端中性别名，可完整审计</strong><p>上传名不含工具关键字；界面仍显示真实路径、版本、PID、设备监听端口和主机转发端口。</p></div></div>
         <div className="debug-policy"><KeyRound size={17} /><div><strong>精确进程归属</strong><p>停止前核验 PID、可执行路径和启动时间，退出应用时只清理由本会话创建的资源。</p></div></div>
       </Panel>
@@ -310,8 +338,11 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
         </div>}
         <div className="debug-action-list compact-actions">
           {activeDevice.platform === "android" ? <>
-            <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("properties", "系统属性", "getprop")}><span className="quick-icon quick-green">{systemBusy === "properties" ? <LoaderCircle className="spin" size={19} /> : <Cpu size={19} />}</span><span><strong>系统属性</strong><small>点击执行，结果留在当前页面</small></span><ChevronRight size={15} /></button>
-            <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("processes", "进程列表", "ps -A")}><span className="quick-icon quick-blue">{systemBusy === "processes" ? <LoaderCircle className="spin" size={19} /> : <Activity size={19} />}</span><span><strong>进程列表</strong><small>点击获取当前进程快照</small></span><ChevronRight size={15} /></button>
+            <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("top-activity", "前台 Activity", "dumpsys activity top")}><span className="quick-icon quick-orange">{systemBusy === "top-activity" ? <LoaderCircle className="spin" size={19} /> : <Layers size={19} />}</span><span><strong>前台 Activity</strong><small>定位当前顶层页面、Task 与目标包名</small></span><ChevronRight size={15} /></button>
+            <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("network-proxy", "代理与网络", "echo === HTTP_PROXY ===; settings get global http_proxy; echo === IPv4 ===; ip -o -4 addr show; echo === ROUTE ===; ip route")}><span className="quick-icon quick-purple">{systemBusy === "network-proxy" ? <LoaderCircle className="spin" size={19} /> : <Globe size={19} />}</span><span><strong>代理与网络</strong><small>全局 http_proxy、网卡 IPv4 与路由表</small></span><ChevronRight size={15} /></button>
+            <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("security-env", "安全与证书环境", "echo === ID ===; id; echo === SELINUX ===; getenforce; echo === BUILD ===; getprop ro.debuggable; getprop ro.build.type; getprop ro.build.tags; echo === SYSTEM_CA_COUNT ===; ls /system/etc/security/cacerts 2>/dev/null | wc -l; echo === USER_CA ===; ls /data/misc/user/0/cacerts-added 2>/dev/null || true")}><span className="quick-icon quick-green">{systemBusy === "security-env" ? <LoaderCircle className="spin" size={19} /> : <ShieldCheck size={19} />}</span><span><strong>安全与证书环境</strong><small>UID、SELinux、debuggable 与系统/用户 CA</small></span><ChevronRight size={15} /></button>
+            <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("properties", "系统属性", "getprop")}><span className="quick-icon quick-green">{systemBusy === "properties" ? <LoaderCircle className="spin" size={19} /> : <Cpu size={19} />}</span><span><strong>系统属性</strong><small>完整 getprop 键值对，可右侧按关键字过滤</small></span><ChevronRight size={15} /></button>
+            <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("processes", "进程列表", "ps -A")}><span className="quick-icon quick-blue">{systemBusy === "processes" ? <LoaderCircle className="spin" size={19} /> : <Activity size={19} />}</span><span><strong>进程列表</strong><small>获取当前进程快照，支持按包名/PID 过滤</small></span><ChevronRight size={15} /></button>
             <button disabled={!androidReady || !!systemBusy} onClick={() => setRebootConfirm(true)}><span className="quick-icon quick-rose">{systemBusy === "reboot" ? <LoaderCircle className="spin" size={19} /> : <RotateCcw size={19} />}</span><span><strong>重启设备</strong><small>确认目标后直接发送重启命令</small></span><ChevronRight size={15} /></button>
           </> : iosToolSource === "host" ? <>
             <div className="ios-system-action-label">主机侧固定工具 · 不需要 SSH</div>
@@ -336,7 +367,12 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
           <header><div><StatusDot status={systemResult.running ? "running" : systemResult.error ? "error" : "success"} /><strong>{systemResult.label}</strong><code>{systemResult.command}</code></div><span>{systemResult.running ? "执行中…" : `${systemResult.at}${systemResult.duration !== undefined ? ` · ${systemResult.duration} ms` : ""}`}</span></header>
           {systemResult.running ? <div className="system-result-loading"><LoaderCircle className="spin" size={18} />正在读取设备数据…</div> : <div className="system-result-body">
             {systemResult.source && <div className="system-result-source"><StatusDot status="info" />{systemResult.source}</div>}
-            {systemResult.tools?.length ? <div className="ios-tool-status-grid">{systemResult.tools.map((tool) => <div key={tool.id} className={tool.available ? "tool-available" : "tool-missing"}><StatusDot status={tool.running === true ? "running" : tool.available ? "success" : "muted"} /><span><strong>{tool.name}</strong><small>{tool.path ?? "未检测到"}</small>{tool.version && <code>{tool.version}</code>}{tool.running !== undefined && <em>{tool.running ? "服务正在运行" : "已安装，当前未运行"}</em>}</span><StatusBadge tone={tool.running === true ? "purple" : tool.available ? "success" : "neutral"}>{tool.running === true ? "运行中" : tool.available ? "可用" : "缺失"}</StatusBadge></div>)}</div> : <pre>{systemResult.output || "操作已完成，没有返回文本。"}</pre>}
+            {!systemResult.tools?.length && systemResult.output && <div className="result-filter-bar">
+              <Search size={13} />
+              <input value={resultFilter} onChange={(event) => setResultFilter(event.target.value)} placeholder="按关键字过滤输出行（包名、PID、端口、证书、属性名）" spellCheck={false} />
+              {trimmedResultFilter && <><span>命中 {filteredOutputLines.length} / {outputLines.length} 行</span><button type="button" className="icon-button" title="清空过滤" onClick={() => setResultFilter("")}><X size={12} /></button></>}
+            </div>}
+            {systemResult.tools?.length ? <div className="ios-tool-status-grid">{systemResult.tools.map((tool) => <div key={tool.id} className={tool.available ? "tool-available" : "tool-missing"}><StatusDot status={tool.running === true ? "running" : tool.available ? "success" : "muted"} /><span><strong>{tool.name}</strong><small>{tool.path ?? "未检测到"}</small>{tool.version && <code>{tool.version}</code>}{tool.running !== undefined && <em>{tool.running ? "服务正在运行" : "已安装，当前未运行"}</em>}</span><StatusBadge tone={tool.running === true ? "purple" : tool.available ? "success" : "neutral"}>{tool.running === true ? "运行中" : tool.available ? "可用" : "缺失"}</StatusBadge></div>)}</div> : <pre>{displayedOutput || (trimmedResultFilter ? `没有包含 “${resultFilter.trim()}” 的输出行。` : "操作已完成，没有返回文本。")}</pre>}
             {systemResult.warnings?.map((warning) => <div key={warning} className="system-result-warning">{warning}</div>)}
             {systemResult.error && <pre className="system-result-error">{systemResult.error}</pre>}
           </div>}
@@ -462,10 +498,19 @@ function IosFridaWorkspace({ device, session, result, onResultChange, onOpenFile
     if (!currentResult?.hostPort) return;
     const endpoint = `${currentResult.listenAddress ?? "127.0.0.1"}:${currentResult.hostPort}`;
     try {
-      await navigator.clipboard.writeText(endpoint);
+      await writeClipboardText(endpoint);
       notify("success", "本机连接地址已复制", endpoint);
     } catch {
       notify("warning", "无法写入剪贴板", endpoint);
+    }
+  };
+
+  const copyIosFridaText = async (label: string, value: string) => {
+    try {
+      await writeClipboardText(value);
+      notify("success", `${label}已复制`, value);
+    } catch {
+      notify("warning", `无法复制${label}`, value);
     }
   };
 
@@ -488,7 +533,7 @@ function IosFridaWorkspace({ device, session, result, onResultChange, onOpenFile
       {currentResult ? <div className="debug-facts ios-frida-runtime">
         <div><StatusDot status={currentResult.active ? "running" : "muted"} /><span><strong>{currentResult.active ? "Server 正在运行" : "Server 未运行"}</strong><small>{currentResult.message}</small></span></div>
         <div><Code2 size={14} /><span><strong>{currentResult.remotePath}</strong><small>设备端中性路径 · 停止时仅清理此会话创建的文件</small></span></div>
-        {currentResult.active && <><div><Activity size={14} /><span><strong>PID {currentResult.pid ?? "—"}</strong><small>设备 127.0.0.1:{currentResult.devicePort ?? "—"}</small></span></div><div><Link2 size={14} /><span><strong>{currentResult.listenAddress ?? "127.0.0.1"}:{currentResult.hostPort ?? "—"}</strong><small>本机 SSH 转发 · 隧道 PID {currentResult.tunnelPid ?? "—"}</small></span><Button variant="ghost" icon={<Clipboard size={13} />} onClick={() => void copyEndpoint()}>复制</Button></div></>}
+        {currentResult.active && <><div><Activity size={14} /><span><strong>PID {currentResult.pid ?? "—"}</strong><small>设备 127.0.0.1:{currentResult.devicePort ?? "—"}</small></span></div><div><Link2 size={14} /><span><strong>{currentResult.listenAddress ?? "127.0.0.1"}:{currentResult.hostPort ?? "—"}</strong><small>本机 SSH 转发 · 隧道 PID {currentResult.tunnelPid ?? "—"}</small></span><Button variant="ghost" icon={<Clipboard size={13} />} onClick={() => void copyEndpoint()}>复制</Button></div>{currentResult.hostPort && <div className="frida-quick-cmds"><Button variant="ghost" icon={<TerminalSquare size={12} />} onClick={() => void copyIosFridaText("frida-ps 命令", `frida-ps -H ${currentResult.listenAddress ?? "127.0.0.1"}:${currentResult.hostPort} -ai`)}>复制 frida-ps</Button><Button variant="ghost" icon={<Code2 size={12} />} onClick={() => void copyIosFridaText("Frida 注入模板", `frida -H ${currentResult.listenAddress ?? "127.0.0.1"}:${currentResult.hostPort} -f <bundle-id>`)}>复制注入模板</Button></div>}</>}
       </div> : <EmptyState icon={<KeyRound size={27} />} title={verifiedRootSession ? "尚未由 Mobius 启动" : "等待 Root SSH 会话"} detail={verifiedRootSession ? "选择一个 Server 文件后即可上传、启动并获得本机连接地址。" : "Mobius 只接受已验证的 Root SSH 会话；SSH 密码仅驻留当前运行内存。"} />}
       <div className="debug-policy"><Code2 size={17} /><div><strong>中性远端名称</strong><p>远端生成的完整路径不含工具关键字，界面仍显示真实路径、PID 和端口。</p></div></div>
       <div className="debug-policy"><KeyRound size={17} /><div><strong>精确归属与自动清理</strong><p>停止前核对精确路径；关闭 SSH 会话或应用时，只清理 Mobius 在此会话创建的资源。</p></div></div>

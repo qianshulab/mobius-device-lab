@@ -11,19 +11,49 @@ use std::{collections::BTreeMap, time::Duration};
 
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_CONCURRENT_ANDROID_PROBES: usize = 8;
+const ANDROID_DEVICE_PROBE_COMMAND: &str = "echo \"mobius.model=$(getprop ro.product.model)\"; echo \"mobius.release=$(getprop ro.build.version.release)\"; echo \"mobius.abi=$(getprop ro.product.cpu.abi)\"; echo \"mobius.product=$(getprop ro.product.name)\"; if [ \"$(id -u)\" = 0 ] || command -v su >/dev/null 2>&1; then echo mobius.root=1; else echo mobius.root=0; fi";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AndroidDeviceProbe {
+    model: Option<String>,
+    os_version: Option<String>,
+    architecture: Option<String>,
+    product: Option<String>,
+    rooted: Option<bool>,
+}
 
 #[tauri::command]
 pub async fn list_devices() -> ApiResult<Vec<Device>> {
     blocking_api(|| {
+        let (android_result, ios_result) = std::thread::scope(|scope| {
+            let android_handle = scope
+                .spawn(|| list_android_devices_inner().map(|list| enrich_android_devices(&list)));
+            let ios_handle = scope.spawn(list_ios_devices_inner);
+            let android = android_handle.join().unwrap_or_else(|_| {
+                Err(ApiError::new(
+                    "android_discovery_failed",
+                    "Android device discovery worker exited unexpectedly",
+                ))
+            });
+            let ios = ios_handle.join().unwrap_or_else(|_| {
+                Err(ApiError::new(
+                    "ios_discovery_failed",
+                    "iOS device discovery worker exited unexpectedly",
+                ))
+            });
+            (android, ios)
+        });
+
         let mut errors = Vec::new();
         let mut devices = Vec::new();
-        match list_android_devices_inner() {
-            Ok(android) => devices.extend(android.into_iter().map(enrich_android_device)),
+        match android_result {
+            Ok(android) => devices.extend(android),
             Err(error) => {
                 errors.push(format!("Android: {}", error.message));
             }
         }
-        match list_ios_devices_inner() {
+        match ios_result {
             Ok(ios) => devices.extend(ios.into_iter().map(|device| Device {
                 id: device.udid.clone(),
                 name: device.name.unwrap_or_else(|| "iOS Device".into()),
@@ -187,15 +217,45 @@ fn parse_adb_devices(output: &str) -> Vec<AndroidDevice> {
         .collect()
 }
 
-fn enrich_android_device(device: AndroidDevice) -> Device {
-    let properties = if device.state == "device" {
-        android_properties(&device.serial).unwrap_or_default()
+fn enrich_android_devices(android: &[AndroidDevice]) -> Vec<Device> {
+    if android.len() <= 1 {
+        return android.iter().map(enrich_android_device).collect();
+    }
+    let mut devices = Vec::with_capacity(android.len());
+    for chunk in android.chunks(MAX_CONCURRENT_ANDROID_PROBES) {
+        std::thread::scope(|scope| {
+            let handles = chunk
+                .iter()
+                .map(|device| scope.spawn(move || enrich_android_device(device)))
+                .collect::<Vec<_>>();
+            for (handle, device) in handles.into_iter().zip(chunk.iter()) {
+                devices.push(
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| android_device_without_probe(device)),
+                );
+            }
+        });
+    }
+    devices
+}
+
+fn enrich_android_device(device: &AndroidDevice) -> Device {
+    let probe = if device.state == "device" {
+        probe_android_device(&device.serial).unwrap_or_default()
     } else {
-        BTreeMap::new()
+        AndroidDeviceProbe::default()
     };
-    let model = properties
-        .get("ro.product.model")
-        .cloned()
+    android_device_from_probe(device, probe)
+}
+
+fn android_device_without_probe(device: &AndroidDevice) -> Device {
+    android_device_from_probe(device, AndroidDeviceProbe::default())
+}
+
+fn android_device_from_probe(device: &AndroidDevice, probe: AndroidDeviceProbe) -> Device {
+    let model = probe
+        .model
         .or_else(|| device.model.clone())
         .map(|value| value.replace('_', " "));
     let name = model.clone().unwrap_or_else(|| device.serial.clone());
@@ -205,17 +265,11 @@ fn enrich_android_device(device: AndroidDevice) -> Device {
         "offline" => "offline",
         _ => "connecting",
     };
-    let rooted = (device.state == "device")
-        .then(|| android_root_available(&device.serial))
-        .flatten();
     Device {
         id: device.serial.clone(),
         name,
         platform: "android".into(),
-        os_version: properties
-            .get("ro.build.version.release")
-            .cloned()
-            .unwrap_or_else(|| "Unknown".into()),
+        os_version: probe.os_version.unwrap_or_else(|| "Unknown".into()),
         state: state.into(),
         transport: match device.connection.as_str() {
             "network" => "wifi".into(),
@@ -224,33 +278,14 @@ fn enrich_android_device(device: AndroidDevice) -> Device {
         },
         address: device.serial.contains(':').then_some(device.serial.clone()),
         model,
-        architecture: properties.get("ro.product.cpu.abi").cloned(),
-        rooted,
+        architecture: probe.architecture,
+        rooted: probe.rooted,
         jailbroken: None,
-        product: properties
-            .get("ro.product.name")
-            .cloned()
-            .or(device.product),
+        product: probe.product.or_else(|| device.product.clone()),
     }
 }
 
-fn android_root_available(serial: &str) -> Option<bool> {
-    let output = run_checked(
-        "adb",
-        &[
-            "-s".into(),
-            serial.to_string(),
-            "shell".into(),
-            "if [ \"$(id -u)\" = 0 ] || command -v su >/dev/null 2>&1; then echo 1; else echo 0; fi"
-                .into(),
-        ],
-        DEVICE_TIMEOUT,
-    )
-    .ok()?;
-    Some(output.stdout.trim() == "1")
-}
-
-fn android_properties(serial: &str) -> AppResult<BTreeMap<String, String>> {
+fn probe_android_device(serial: &str) -> AppResult<AndroidDeviceProbe> {
     validation::serial(serial)?;
     let output = run_checked(
         "adb",
@@ -258,16 +293,37 @@ fn android_properties(serial: &str) -> AppResult<BTreeMap<String, String>> {
             "-s".into(),
             serial.to_string(),
             "shell".into(),
-            "getprop".into(),
+            ANDROID_DEVICE_PROBE_COMMAND.into(),
         ],
         DEVICE_TIMEOUT,
     )?;
-    Ok(output
-        .stdout
-        .lines()
-        .filter_map(|line| line.strip_prefix('[')?.split_once("]: ["))
-        .map(|(key, value)| (key.to_string(), value.trim_end_matches(']').to_string()))
-        .collect())
+    Ok(parse_android_device_probe(&output.stdout))
+}
+
+fn parse_android_device_probe(output: &str) -> AndroidDeviceProbe {
+    let mut probe = AndroidDeviceProbe::default();
+    for line in output.lines() {
+        let trimmed = line.trim_end_matches('\r').trim();
+        let Some((key, raw_value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let value = raw_value.trim();
+        match key {
+            "mobius.model" if !value.is_empty() => probe.model = Some(value.to_string()),
+            "mobius.release" if !value.is_empty() => probe.os_version = Some(value.to_string()),
+            "mobius.abi" if !value.is_empty() => probe.architecture = Some(value.to_string()),
+            "mobius.product" if !value.is_empty() => probe.product = Some(value.to_string()),
+            "mobius.root" => {
+                probe.rooted = match value {
+                    "1" => Some(true),
+                    "0" => Some(false),
+                    _ => None,
+                };
+            }
+            _ => {}
+        }
+    }
+    probe
 }
 
 fn list_ios_devices_inner() -> AppResult<Vec<IosDevice>> {
@@ -394,7 +450,9 @@ fn ios_identifiers(output: &str) -> impl Iterator<Item = &str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ios_identifiers, parse_adb_devices};
+    use super::{
+        ios_identifiers, parse_adb_devices, parse_android_device_probe, AndroidDeviceProbe,
+    };
 
     #[test]
     fn parses_usb_network_and_emulator_devices() {
@@ -413,6 +471,39 @@ mod tests {
         assert_eq!(
             ios_identifiers("\n00008020-ABCDEF\n  00008030-123456  \n").collect::<Vec<_>>(),
             vec!["00008020-ABCDEF", "00008030-123456"]
+        );
+    }
+
+    #[test]
+    fn parses_single_shot_android_device_probe_with_crlf_and_missing_fields() {
+        let output = "mobius.model=Pixel 8 Pro\r\nmobius.release=15\r\nmobius.abi=arm64-v8a\r\nmobius.product=\r\nmobius.root=1\r\n";
+        assert_eq!(
+            parse_android_device_probe(output),
+            AndroidDeviceProbe {
+                model: Some("Pixel 8 Pro".into()),
+                os_version: Some("15".into()),
+                architecture: Some("arm64-v8a".into()),
+                product: None,
+                rooted: Some(true),
+            }
+        );
+
+        let non_root = "mobius.model=Lab=Device\nmobius.root=0\n";
+        assert_eq!(
+            parse_android_device_probe(non_root),
+            AndroidDeviceProbe {
+                model: Some("Lab=Device".into()),
+                os_version: None,
+                architecture: None,
+                product: None,
+                rooted: Some(false),
+            }
+        );
+
+        let unknown_root = "mobius.root=unexpected\n";
+        assert_eq!(
+            parse_android_device_probe(unknown_root),
+            AndroidDeviceProbe::default()
         );
     }
 }
