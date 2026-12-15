@@ -1,10 +1,10 @@
 use super::blocking_api;
 use crate::{
     models::{
-        AndroidAppAction, AndroidAppOperationResult, AndroidAppTargetRequest, ApiError, ApiResult,
-        AppResult,
+        AndroidAppAction, AndroidAppOperationResult, AndroidAppTargetRequest,
+        AndroidLogcatSnapshot, ApiError, ApiResult, AppResult, OperationResult,
     },
-    runner::{run_checked, ProcessOutput},
+    runner::{run_checked, run_process, ProcessOutput},
     validation,
 };
 use std::time::Duration;
@@ -228,6 +228,133 @@ fn action_failure_code(action: AndroidAppAction) -> &'static str {
         AndroidAppAction::ForceStop => "android_app_stop_failed",
         AndroidAppAction::ClearData => "android_app_clear_failed",
         AndroidAppAction::Uninstall => "android_app_uninstall_failed",
+    }
+}
+
+#[tauri::command]
+pub async fn capture_android_logcat(
+    serial: String,
+    min_level: Option<String>,
+    package_name: Option<String>,
+    max_lines: Option<u32>,
+) -> ApiResult<AndroidLogcatSnapshot> {
+    blocking_api(move || {
+        validation::serial(&serial)?;
+        let level = normalize_logcat_level(min_level.as_deref());
+        let lines = max_lines.unwrap_or(500).clamp(50, 2000);
+        let mut warnings = Vec::new();
+        let pkg = package_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+
+        let mut resolved_pid: Option<u32> = None;
+        if let Some(ref package) = pkg {
+            validation::package_name(package)?;
+            if let Ok(pid_out) = run_process(
+                "adb",
+                &[
+                    "-s".into(),
+                    serial.clone(),
+                    "shell".into(),
+                    "pidof".into(),
+                    "-s".into(),
+                    package.clone(),
+                ],
+                Duration::from_secs(5),
+                &[],
+            ) {
+                resolved_pid = pid_out
+                    .stdout
+                    .split_whitespace()
+                    .find_map(|token| token.parse::<u32>().ok());
+            }
+            if resolved_pid.is_none() {
+                warnings.push(format!(
+                    "未检测到进程 {package} 的活跃 PID，已改为在全部日志中按包名关键字过滤"
+                ));
+            }
+        }
+
+        let mut args = vec![
+            "-s".into(),
+            serial.clone(),
+            "logcat".into(),
+            "-d".into(),
+            "-v".into(),
+            "time".into(),
+            "-t".into(),
+            lines.to_string(),
+        ];
+        if let Some(pid) = resolved_pid {
+            args.push(format!("--pid={pid}"));
+        }
+        if level != "V" {
+            args.push(format!("*:{level}"));
+        }
+
+        let out = run_checked("adb", &args, Duration::from_secs(12))?;
+        let output = if resolved_pid.is_none() {
+            if let Some(ref package) = pkg {
+                let needle = package.to_ascii_lowercase();
+                out.stdout
+                    .lines()
+                    .filter(|line| line.to_ascii_lowercase().contains(&needle))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                out.stdout.trim_end().to_string()
+            }
+        } else {
+            out.stdout.trim_end().to_string()
+        };
+        let line_count = if output.is_empty() {
+            0
+        } else {
+            output.lines().count()
+        };
+
+        Ok(AndroidLogcatSnapshot {
+            serial,
+            level,
+            package_name: pkg,
+            pid: resolved_pid,
+            line_count,
+            output,
+            warnings,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn clear_android_logcat(serial: String) -> ApiResult<OperationResult> {
+    blocking_api(move || {
+        validation::serial(&serial)?;
+        let out = run_checked(
+            "adb",
+            &["-s".into(), serial, "logcat".into(), "-c".into()],
+            Duration::from_secs(8),
+        )?;
+        Ok(out.into_operation("Android Logcat 缓冲区已清空"))
+    })
+    .await
+}
+
+fn normalize_logcat_level(value: Option<&str>) -> String {
+    match value
+        .map(str::trim)
+        .unwrap_or("V")
+        .to_ascii_uppercase()
+        .as_str()
+    {
+        "D" | "DEBUG" => "D".into(),
+        "I" | "INFO" => "I".into(),
+        "W" | "WARN" | "WARNING" => "W".into(),
+        "E" | "ERROR" => "E".into(),
+        "F" | "FATAL" => "F".into(),
+        _ => "V".into(),
     }
 }
 

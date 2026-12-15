@@ -67,12 +67,14 @@ pub fn run() {
             push_file,
             mkdir_remote,
             delete_remote,
+            reveal_local_path,
             set_android_proxy,
             clear_android_proxy,
             upload_frida_server,
             start_frida_server,
             stop_frida_server,
             probe_android_frida_environment,
+            save_frida_script,
             start_ios_ssh_session,
             test_ios_ssh_connection,
             list_ios_ssh_files,
@@ -99,6 +101,8 @@ pub fn run() {
             force_stop_android_app,
             clear_android_app_data,
             uninstall_android_app,
+            capture_android_logcat,
+            clear_android_logcat,
             get_android_foreground_package,
             inspect_android_attack_surface,
             test_android_component,
@@ -112,6 +116,20 @@ pub fn run() {
             list_harmony_installed_apps,
             run_harmony_shell,
             capture_harmony_hilog,
+            uninstall_harmony_app,
+            list_harmony_port_forwards,
+            create_harmony_port_forward,
+            remove_harmony_port_forward,
+            inspect_local_sqlite,
+            query_local_sqlite_table,
+            inspect_android_sandbox_sqlite,
+            list_package_archive_entries,
+            read_package_archive_entry,
+            search_package_dex,
+            start_builtin_proxy,
+            stop_builtin_proxy,
+            get_builtin_proxy_snapshot,
+            clear_builtin_proxy_entries,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Mobius Device Lab");
@@ -145,5 +163,6 @@ fn cleanup_session(state: &AppState, final_exit: bool) {
     cleanup_managed_ios_port_tunnels(state);
     cleanup_managed_ios_ssh(state);
     cleanup_managed_proxies(state);
+    cleanup_managed_builtin_proxy(state);
     cleanup_managed_mappings(state);
 }

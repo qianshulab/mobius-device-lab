@@ -1,12 +1,13 @@
-import { AppWindow, ArchiveRestore, Box, Copy, Eraser, FileArchive, FileKey2, Fingerprint, FolderDown, Info, KeyRound, LoaderCircle, PackageCheck, PackageOpen, Play, RefreshCw, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, Square, TerminalSquare, Trash2, Upload } from "lucide-react";
+import { AppWindow, ArchiveRestore, Box, Copy, Eraser, FileArchive, FileKey2, Fingerprint, FolderDown, FolderOpen, Info, KeyRound, LoaderCircle, PackageCheck, PackageOpen, Play, RefreshCw, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, Square, TerminalSquare, Trash2, Upload, X } from "lucide-react";
 import { DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, EmptyState, InlineNotice, Modal, Panel, StatusBadge, Tabs } from "../components/Ui";
 import { chooseDirectory, choosePackageFile, packageSelectionFromFile } from "../lib/dialog";
 import type { SelectedPackageFile } from "../lib/dialog";
 import { api, runningInDesktop } from "../lib/api";
 import { writeClipboardText } from "../lib/clipboard";
-import { formatBytes } from "../lib/format";
+import { formatBytes, isMacPlatform } from "../lib/format";
 import PackageDeepInsights from "../components/PackageDeepInsights";
+import PackageExplorerPanel from "../components/PackageExplorerPanel";
 import PackageDiffView from "../components/PackageDiffView";
 import type { ActivityItem, Device, InstalledApp, IosAppCapabilities, IosPackageInstallerId, IosSshSession, PackageAnalysis, PackageComponent, PackageConfigSeverity, PackageProtectionAnalysis, PackageProtectionCategory, PackageProtectionConfidence, ToastMessage } from "../types";
 
@@ -163,8 +164,13 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
   const [androidActionBusy, setAndroidActionBusy] = useState<string>();
   const [androidMutationPlan, setAndroidMutationPlan] = useState<AndroidMutationPlan>();
   const [androidMutationBusy, setAndroidMutationBusy] = useState(false);
+  const [harmonyUninstallTarget, setHarmonyUninstallTarget] = useState<{ deviceId: string; deviceName: string; bundleName: string }>();
+  const [harmonyUninstallBusy, setHarmonyUninstallBusy] = useState(false);
+  const [lastExportedPath, setLastExportedPath] = useState<string>();
+  const macPlatform = useMemo(isMacPlatform, []);
 
   const androidReady = activeDevice?.platform === "android" && activeDevice.state === "online";
+  const harmonyReady = activeDevice?.platform === "harmony" && activeDevice.state === "online";
   const iosSshVerified = !!activeDevice?.jailbroken || !!iosSession?.jailbreakConfirmed || iosSshReady;
   const iosRootReady = iosSshVerified && iosSession?.connected && iosSession.remoteUid === 0;
   const iosUsbInstallReady = activeDevice?.platform === "ios" && activeDevice.state === "online" && activeDevice.transport === "usbmux" && activeDevice.connectionSource !== "manual";
@@ -210,7 +216,7 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
     const requestDevice = activeDevice;
     const requestNumber = ++installedRequestRef.current;
     const canReadIos = requestDevice?.platform === "ios" && !!iosRootReady && !!iosSession;
-    if ((!androidReady && !canReadIos) || !requestDevice) {
+    if ((!androidReady && !canReadIos && !harmonyReady) || !requestDevice) {
       setInstalledDeviceId(requestDevice?.id ?? "");
       setInstalled([]);
       setInstalledLoading(false);
@@ -233,6 +239,12 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
           system: app.system,
           paths: [app.appPath],
         }));
+      } else if (requestDevice.platform === "harmony") {
+        const apps = await api.listHarmonyInstalledApps(requestDeviceId);
+        result = apps.map((app) => ({
+          packageName: app.bundleName,
+          system: app.bundleName.startsWith("com.huawei.") || app.bundleName.startsWith("com.ohos."),
+        }));
       } else {
         result = await api.installedApps(requestDeviceId);
       }
@@ -246,7 +258,7 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
     } finally {
       if (activeDeviceIdRef.current === requestDeviceId && installedRequestRef.current === requestNumber) setInstalledLoading(false);
     }
-  }, [activeDevice, androidReady, iosRootReady, iosSession, notify]);
+  }, [activeDevice, androidReady, harmonyReady, iosRootReady, iosSession, notify]);
 
   useEffect(() => {
     if (view === "installed") {
@@ -355,7 +367,7 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
       notify("success", "应用安装完成", `${plan.appName} → ${plan.deviceName}`);
       record("安装移动应用", `${plan.fileName} → ${plan.deviceName}`);
       setInstallPlan(undefined);
-      if (plan.platform === "android" || iosRootReady) await loadInstalled();
+      if (plan.platform === "android" || plan.platform === "harmony" || iosRootReady) await loadInstalled();
     } catch (error) { notify("error", "应用安装失败", error instanceof Error ? error.message : String(error)); }
     finally { setInstalling(false); }
   };
@@ -373,11 +385,44 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
         : await api.exportAndroidPackage(activeDevice.id, app.packageName, destination);
       if (!result) throw new Error("iOS .app 导出需要已验证的 Root SSH 会话和有效应用路径。");
       if (!result.success) throw new Error(result.message);
+      const primaryPath = "localPath" in result ? result.localPath : result.files?.[0] || destination;
       const files = "localPath" in result ? result.localPath : result.files?.join("、") || destination;
+      setLastExportedPath(primaryPath);
       notify("success", activeDevice.platform === "ios" ? ".app 分析归档已导出" : "安装包已导出", files);
       record(activeDevice.platform === "ios" ? "导出 iOS .app 分析归档" : "导出 Android 安装包", `${app.packageName} → ${destination}`);
     } catch (error) { notify("error", "导出失败", error instanceof Error ? error.message : String(error)); }
     finally { setExporting(undefined); }
+  };
+
+  const revealLocalFile = async (targetPath: string) => {
+    try {
+      await api.revealLocalPath(targetPath);
+    } catch (error) {
+      notify("error", "无法打开本机位置", error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const confirmHarmonyUninstall = async () => {
+    const plan = harmonyUninstallTarget;
+    if (!plan || harmonyUninstallBusy) return;
+    if (!activeDevice || activeDevice.id !== plan.deviceId || activeDevice.platform !== "harmony" || activeDevice.state !== "online") {
+      setHarmonyUninstallTarget(undefined);
+      notify("warning", "卸载已取消", "目标设备状态已变化，请重新确认。");
+      return;
+    }
+    setHarmonyUninstallBusy(true);
+    try {
+      const res = await api.uninstallHarmonyApp(plan.deviceId, plan.bundleName);
+      if (!res.success) throw new Error(res.message);
+      notify("success", "鸿蒙应用已卸载", `${plan.bundleName} · ${plan.deviceName}`);
+      record("卸载 HarmonyOS 应用", `${plan.bundleName} → ${plan.deviceName}`);
+      setHarmonyUninstallTarget(undefined);
+      await loadInstalled();
+    } catch (error) {
+      notify("error", "鸿蒙应用卸载失败", error instanceof Error ? error.message : String(error));
+    } finally {
+      setHarmonyUninstallBusy(false);
+    }
   };
 
   const copyValue = useCallback(async (label: string, value: string) => {
@@ -475,7 +520,7 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
     if (!query) return true;
     return `${item.kind} ${item.name} ${item.permission ?? ""} ${item.authorities ?? ""} ${(item.actions ?? []).join(" ")} ${(item.schemes ?? []).join(" ")}`.toLowerCase().includes(query);
   }), [allComponents, componentFilter, componentSearch]);
-  const installedReady = androidReady || !!iosRootReady;
+  const installedReady = androidReady || !!iosRootReady || harmonyReady;
   const protection: PackageProtectionAnalysis | undefined = analysis?.platform === "android"
     ? analysis.protection ?? {
       status: "inconclusive",
@@ -619,7 +664,7 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
             <div><span className="fact-label"><span>文件大小</span><CopyControl label="文件大小" value={`${formatBytes(analysis.fileSize)} (${analysis.fileSize} bytes)`} onCopy={copyValue} /></span><strong>{formatBytes(analysis.fileSize)}</strong><small>{analysis.fileSize.toLocaleString()} bytes</small></div>
             <div><span className="fact-label"><span>ABI / 架构</span><CopyControl label="ABI / 架构" value={analysis.architectures.join(", ")} onCopy={copyValue} /></span><strong>{analysis.architectures.join(" · ") || "未识别"}</strong><small>{analysis.architectures.length} 种 ABI</small></div>
           </div>
-          <div className="package-file-details"><div><span>文件名</span><code title={analysis.fileName}>{analysis.fileName}</code><CopyControl label="文件名" value={analysis.fileName} onCopy={copyValue} /></div><div><span>本机路径</span><code title={analysis.path}>{analysis.path}</code><CopyControl label="本机路径" value={analysis.path} onCopy={copyValue} /></div></div>
+          <div className="package-file-details"><div><span>文件名</span><code title={analysis.fileName}>{analysis.fileName}</code><CopyControl label="文件名" value={analysis.fileName} onCopy={copyValue} /></div><div><span>本机路径</span><code title={analysis.path}>{analysis.path}</code><CopyControl label="本机路径" value={analysis.path} onCopy={copyValue} />{runningInDesktop() && !analysis.previewOnly && <button type="button" className="copy-control" title={macPlatform ? "在访达中显示" : "在资源管理器中定位"} aria-label="在文件管理器中定位" onClick={() => void revealLocalFile(analysis.path)}><FolderOpen size={13} /></button>}</div></div>
           <div className="hash-stack">
             <div className="hash-block"><Fingerprint size={16} /><span><small>MD5</small><code>{analysis.md5}</code></span><CopyControl label="MD5" value={analysis.md5} onCopy={copyValue} /></div>
             {analysis.sha256 && <div className="hash-block"><Fingerprint size={16} /><span><small>SHA-256</small><code>{analysis.sha256}</code></span><CopyControl label="SHA-256" value={analysis.sha256} onCopy={copyValue} /></div>}
@@ -704,6 +749,8 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
 
           <PackageDeepInsights analysis={analysis} onCopy={copyValue} />
 
+          <PackageExplorerPanel analysis={analysis} onCopy={copyValue} notify={notify} />
+
           <Panel title={<><ShieldCheck size={17} /> 权限与隐私声明</>} action={<div className="panel-action-cluster"><span className="panel-summary">{analysis.permissions.length} 项</span><Button className="panel-copy-button" variant="ghost" icon={<Copy size={13} />} disabled={!analysis.permissions.length} onClick={copyAllPermissions}>复制全部</Button></div>}>
             {analysis.permissions.length ? <div className="permission-list">{analysis.permissions.map((permission) => <div key={permission.name}><span className={`permission-risk risk-${permission.risk ?? "unknown"}`}><ShieldAlert size={15} /></span><div><strong>{permission.label ?? permission.name.split(".").pop()}</strong><code>{permission.name}</code>{permission.usageDescription && <p>{permission.usageDescription}</p>}</div><StatusBadge tone={riskTone(permission.risk)}>{permission.risk === "dangerous" ? "高关注" : permission.risk === "sensitive" ? "敏感" : "常规"}</StatusBadge></div>)}</div> : <EmptyState icon={<ShieldCheck size={25} />} title="未声明权限" detail="解析器没有从清单中发现权限或隐私用途说明。" />}
           </Panel>
@@ -722,6 +769,14 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
       {view === "installed" && <Panel className="installed-apps-panel" title={<><Smartphone size={17} /> {activeDevice ? `${activeDevice.name} 的应用` : "设备应用"}</>} action={<Button variant="ghost" icon={<RefreshCw className={visibleInstalledLoading ? "spin" : ""} size={14} />} disabled={!installedReady || visibleInstalledLoading} onClick={loadInstalled}>刷新</Button>}>
         {!installedReady ? <EmptyState icon={<ArchiveRestore size={28} />} title={activeDevice?.platform === "ios" ? "请先连接 Root SSH" : "请选择在线设备"} detail={activeDevice?.platform === "ios" ? "验证 SSH 后会自动读取用户与系统 .app 清单，无需再输入命令。" : "读取和导出安装包需要明确的在线目标。"} /> : <>
           {activeDevice?.platform === "ios" && <InlineNotice tone="info" title="iOS 导出边界">导出为 `.app` 开发分析 `tar.gz`，不是可安装 IPA；不处理可执行文件保护状态，不重建签名或描述文件。</InlineNotice>}
+          {lastExportedPath && <div className="saved-file-ribbon">
+            <span title={lastExportedPath}><strong>最近导出</strong><code>{lastExportedPath.split(/[\\/]/).pop()}</code></span>
+            <div className="saved-file-actions">
+              <Button variant="ghost" icon={<FolderOpen size={13} />} onClick={() => void revealLocalFile(lastExportedPath)}>{macPlatform ? "访达中显示" : "定位文件"}</Button>
+              <button type="button" className="icon-button" title="复制导出路径" onClick={() => void copyValue("导出路径", lastExportedPath)}><Copy size={12} /></button>
+              <button type="button" className="icon-button" title="关闭" onClick={() => setLastExportedPath(undefined)}><X size={12} /></button>
+            </div>
+          </div>}
           <div className="installed-toolbar">
             <Tabs value={appScope} onChange={setAppScope} options={[{ id: "all", label: `全部 ${visibleInstalled.length}` }, { id: "user", label: `用户 ${userAppCount}` }, { id: "system", label: `系统 ${systemAppCount}` }]} />
             <div className="search-input"><Search size={15} /><input value={appSearch} onChange={(event) => setAppSearch(event.target.value)} placeholder="按应用名或包名筛选" /></div>
@@ -741,13 +796,20 @@ export default function AppsPage({ activeDevice, iosSshReady = false, iosSession
                 <option value="clearData" disabled={app.system}>清除应用数据{app.system ? "（系统应用已保护）" : ""}</option>
                 <option value="uninstall" disabled={app.system}>卸载应用{app.system ? "（系统应用已保护）" : ""}</option>
               </select>
+            </div> : activeDevice?.platform === "harmony" ? <div className="installed-actions">
+              <Button className="app-row-icon" variant="ghost" icon={<Copy size={14} />} title={`复制 ${app.packageName}`} aria-label={`复制 ${app.packageName}`} onClick={() => void copyValue("Bundle Name", app.packageName)} />
+              <Button className="app-row-action" variant="ghost" icon={<Trash2 size={14} />} disabled={app.system || harmonyUninstallBusy} title={app.system ? "系统预置包已保护" : `卸载 ${app.packageName}`} onClick={() => setHarmonyUninstallTarget({ deviceId: activeDevice.id, deviceName: activeDevice.name, bundleName: app.packageName })}>卸载</Button>
             </div> : <div className="installed-actions"><Button className="app-row-icon" variant="ghost" icon={<Copy size={14} />} disabled={!!exporting} title={`复制 ${app.packageName}`} aria-label={`复制 ${app.packageName}`} onClick={() => void copyValue("Bundle ID", app.packageName)} /><Button className="app-row-icon" variant="ghost" icon={<KeyRound size={14} />} disabled={!!exporting} title={`复制 Frida 启动命令：frida -U -f ${app.packageName}`} aria-label={`复制 ${app.packageName} 的 Frida 命令`} onClick={() => void copyValue("Frida 命令", `frida -U -f ${app.packageName}`)} /><Button icon={exporting === app.packageName ? <LoaderCircle className="spin" size={14} /> : <FolderDown size={14} />} disabled={!!exporting || !iosCapabilities?.exportAvailable} onClick={() => exportApp(app)}>导出 .app</Button></div>}</div>;
           })}</div> : !visibleInstalledLoading && <EmptyState icon={<ArchiveRestore size={25} />} title="未读取到应用" detail={activeDevice?.platform === "ios" ? "确认设备上的 plutil/base64 可用，然后刷新。" : "当前筛选没有匹配项。"} />}
         </>}
       </Panel>}
 
       {installPlan && <Modal title="安装应用到已确认设备？" subtitle={`${installPlan.fileName} → ${installPlan.deviceName}`} onClose={() => setInstallPlan(undefined)} footer={<><Button onClick={() => setInstallPlan(undefined)}>取消</Button><Button variant="primary" icon={installing ? <LoaderCircle className="spin" size={14} /> : <PackageCheck size={14} />} disabled={installing} onClick={install}>{installing ? "正在安装…" : "确认安装 / 更新"}</Button></>}>
-        <div className="install-confirm"><span className={`package-icon-fallback ${installPlan.platform}`}><PackageOpen size={30} /></span><div><strong>{installPlan.appName}</strong><code>{installPlan.packageName}</code><p>{installPlan.platform === "ios" ? `已锁定 ${installPlan.method === "usb" ? "USB ideviceinstaller" : `SSH ${installPlan.iosInstallerId ?? "设备安装器"}`} 通道；签名、信任与 AppSync 兼容性由设备环境决定。` : "将使用替换安装模式保留应用数据；设备端仍可能显示系统确认界面。"}</p></div></div><InlineNotice tone="warning" title="目标已锁定">本次只会发送到 {installPlan.deviceName}（{installPlan.deviceId}）。若确认期间设备、应用包或 SSH 会话改变，安装会直接取消。</InlineNotice>
+        <div className="install-confirm"><span className={`package-icon-fallback ${installPlan.platform}`}><PackageOpen size={30} /></span><div><strong>{installPlan.appName}</strong><code>{installPlan.packageName}</code><p>{installPlan.platform === "ios" ? `已锁定 ${installPlan.method === "usb" ? "USB ideviceinstaller" : `SSH ${installPlan.iosInstallerId ?? "设备安装器"}`} 通道；签名、信任与 AppSync 兼容性由设备环境决定。` : installPlan.platform === "harmony" ? "将通过 hdc install -r 覆盖安装鸿蒙应用包；调试签名需与设备 UDID 匹配。" : "将使用替换安装模式保留应用数据；设备端仍可能显示系统确认界面。"}</p></div></div><InlineNotice tone="warning" title="目标已锁定">本次只会发送到 {installPlan.deviceName}（{installPlan.deviceId}）。若确认期间设备、应用包或 SSH 会话改变，安装会直接取消。</InlineNotice>
+      </Modal>}
+      {harmonyUninstallTarget && <Modal title="卸载鸿蒙应用？" subtitle={`${harmonyUninstallTarget.bundleName} → ${harmonyUninstallTarget.deviceName}`} onClose={() => { if (!harmonyUninstallBusy) setHarmonyUninstallTarget(undefined); }} footer={<><Button disabled={harmonyUninstallBusy} onClick={() => setHarmonyUninstallTarget(undefined)}>取消</Button><Button variant="danger" icon={harmonyUninstallBusy ? <LoaderCircle className="spin" size={14} /> : <Trash2 size={14} />} disabled={harmonyUninstallBusy} onClick={() => void confirmHarmonyUninstall()}>{harmonyUninstallBusy ? "正在卸载…" : "确认卸载"}</Button></>}>
+        <div className="android-mutation-summary"><span className="mini-app-icon"><Box size={18} /></span><div><strong>{harmonyUninstallTarget.bundleName}</strong><code>hdc -t {harmonyUninstallTarget.deviceId} uninstall</code></div></div>
+        <InlineNotice tone="warning" title="目标已锁定">将从已连接的 HarmonyOS 设备移除该应用及其沙盒数据，无法撤销。</InlineNotice>
       </Modal>}
       {androidMutationPlan && <Modal title={androidMutationPlan.action === "clearData" ? "清除这个应用的数据？" : "从设备卸载这个应用？"} subtitle={`${androidMutationPlan.appName} → ${androidMutationPlan.deviceName}`} onClose={() => { if (!androidMutationBusy) setAndroidMutationPlan(undefined); }} footer={<><Button disabled={androidMutationBusy} onClick={() => setAndroidMutationPlan(undefined)}>取消</Button><Button variant="danger" icon={androidMutationBusy ? <LoaderCircle className="spin" size={14} /> : androidMutationPlan.action === "clearData" ? <Eraser size={14} /> : <Trash2 size={14} />} disabled={androidMutationBusy} onClick={() => void confirmAndroidMutation()}>{androidMutationBusy ? "正在处理…" : androidMutationPlan.action === "clearData" ? "确认清除数据" : "确认卸载"}</Button></>}>
         <div className="android-mutation-summary"><span className="mini-app-icon"><Box size={18} /></span><div><strong>{androidMutationPlan.appName}</strong><code>{androidMutationPlan.packageName}</code></div></div>

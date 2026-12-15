@@ -4,7 +4,8 @@ import { api } from "../lib/api";
 import { writeClipboardText } from "../lib/clipboard";
 import { chooseCertificateFile } from "../lib/dialog";
 import { Button, Field, InlineNotice, Panel, StatusBadge, StatusDot } from "../components/Ui";
-import type { ActivityItem, AndroidCaptureHealth, CaCertInfo, CreateIosPortTunnelRequest, Device, IosPortTunnel, IosPortTunnelDirection, IosPortTunnelTransport, IosSshSession, LocalSubnetInfo, PortMapping, ToastMessage, ToolHealth } from "../types";
+import BuiltinProxyPanel from "../components/BuiltinProxyPanel";
+import type { ActivityItem, AndroidCaptureHealth, CaCertInfo, CreateIosPortTunnelRequest, Device, HarmonyPortForward, IosPortTunnel, IosPortTunnelDirection, IosPortTunnelTransport, IosSshSession, LocalSubnetInfo, PortMapping, ToastMessage, ToolHealth } from "../types";
 
 interface NetworkProps {
   activeDevice?: Device;
@@ -46,6 +47,7 @@ const MAPPING_PRESETS: Array<{ label: string; direction: "forward" | "reverse"; 
 
 export default function NetworkPage(props: NetworkProps) {
   if (props.activeDevice?.platform === "ios") return <IosNetworkWorkspace {...props} device={props.activeDevice} />;
+  if (props.activeDevice?.platform === "harmony") return <HarmonyNetworkWorkspace {...props} device={props.activeDevice} />;
   return <AndroidNetworkWorkspace {...props} />;
 }
 
@@ -462,6 +464,7 @@ function AndroidNetworkWorkspace({ activeDevice, defaultProxyHost = "127.0.0.1",
           </div>
         </Panel>
       </div>
+      <BuiltinProxyPanel activeDevice={activeDevice} notify={notify} record={record} />
     </div>
   </div>;
 }
@@ -611,6 +614,130 @@ function IosNetworkWorkspace({ device, iosSession, tools = [], onOpenIosFiles, n
         })}</div> : <div className="quiet-state large"><Unplug size={25} /><strong>没有由 Mobius 创建的隧道</strong><span>创建后可在这里查看方向、端口、进程和状态；退出应用时会自动清理。</span></div>}
         <div className="ios-tunnel-safety"><AlertTriangle size={14} /><span>仅管理本工具创建的 USB 或 SSH 隧道进程；不会关闭其他会话，也不会自动修改 iOS 系统代理。</span></div>
       </Panel>
+      <BuiltinProxyPanel activeDevice={device} notify={notify} record={record} />
+    </div>
+  </div>;
+}
+
+function HarmonyNetworkWorkspace({ device, notify, record }: NetworkProps & { device: Device }) {
+  const [forwards, setForwards] = useState<HarmonyPortForward[]>([]);
+  const [direction, setDirection] = useState<"forward" | "reverse">("forward");
+  const [localPort, setLocalPort] = useState("9222");
+  const [remotePort, setRemotePort] = useState("9222");
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const online = device.state === "online";
+
+  const refresh = async () => {
+    if (!online) {
+      setForwards([]);
+      return;
+    }
+    setLoading(true);
+    try {
+      const list = await api.listHarmonyPortForwards(device.id);
+      setForwards(list);
+    } catch (error) {
+      notify("error", "读取 hdc 端口映射失败", error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void refresh();
+  }, [device.id, device.state]);
+
+  const createForward = async () => {
+    if (!online || busy) return;
+    const localNum = Number(localPort);
+    const remoteNum = Number(remotePort);
+    if (!localNum || localNum > 65535 || !remoteNum || remoteNum > 65535) {
+      notify("warning", "请输入有效端口（1–65535）");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.createHarmonyPortForward(device.id, direction, localNum, remoteNum);
+      if (!res.success) throw new Error(res.message);
+      notify("success", "HarmonyOS 端口映射已创建", res.message);
+      record("创建 HarmonyOS hdc 端口映射", `${device.name} · ${direction} tcp:${localNum} ↔ tcp:${remoteNum}`);
+      await refresh();
+    } catch (error) {
+      notify("error", "创建 hdc 映射失败", error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeForward = async (item: HarmonyPortForward) => {
+    if (!online || busy) return;
+    setBusy(true);
+    try {
+      const res = await api.removeHarmonyPortForward(device.id, item.local, item.remote);
+      if (!res.success) throw new Error(res.message);
+      notify("success", "HarmonyOS 端口映射已移除", `${item.local} → ${item.remote}`);
+      await refresh();
+    } catch (error) {
+      notify("error", "移除 hdc 映射失败", error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyPreset = (dir: "forward" | "reverse", lp: string, rp: string) => {
+    setDirection(dir);
+    setLocalPort(lp);
+    setRemotePort(rp);
+  };
+
+  return <div className="page network-page">
+    <div className="page-heading">
+      <div><span className="eyebrow">HARMONYOS · HDC PORT FORWARDING</span><h1>鸿蒙端口转发</h1><p>{device.name} · 通过 `hdc fport / rport` 管理本机与鸿蒙设备之间的 TCP 端口映射。</p></div>
+      <div className="heading-actions">
+        <Button icon={<RefreshCw className={loading ? "spin" : ""} size={14} />} disabled={!online || loading} onClick={() => void refresh()}>刷新映射</Button>
+      </div>
+    </div>
+    <div className="network-grid">
+      <Panel className="span-5" title={<><Plus size={16} /> 新建 hdc 端口映射</>}>
+        <div className="form-stack compact-form">
+          <div className="direction-picker">
+            <button type="button" className={direction === "forward" ? "active" : ""} onClick={() => setDirection("forward")}><ArrowDownToLine /><strong>fport 正向</strong><small>本机 → 设备服务</small></button>
+            <button type="button" className={direction === "reverse" ? "active" : ""} onClick={() => setDirection("reverse")}><ArrowUpFromLine /><strong>rport 反向</strong><small>设备 → 本机抓包/服务</small></button>
+          </div>
+          <div className="mapping-fields">
+            <Field label={direction === "forward" ? "本机端口" : "设备端口"}><div className="prefix-input"><span>tcp:</span><input value={localPort} onChange={(e) => setLocalPort(e.target.value.replace(/\D/g, "").slice(0, 5))} inputMode="numeric" /></div></Field>
+            <ArrowRight size={15} />
+            <Field label={direction === "forward" ? "设备端口" : "本机端口"}><div className="prefix-input"><span>tcp:</span><input value={remotePort} onChange={(e) => setRemotePort(e.target.value.replace(/\D/g, "").slice(0, 5))} inputMode="numeric" /></div></Field>
+          </div>
+          <div className="preset-row">
+            <span>常用预设</span>
+            <button type="button" onClick={() => applyPreset("forward", "9222", "9222")}>ArkWeb 9222</button>
+            <button type="button" onClick={() => applyPreset("forward", "27042", "27042")}>Frida 27042</button>
+            <button type="button" onClick={() => applyPreset("reverse", "8080", "8080")}>Burp 8080</button>
+            <button type="button" onClick={() => applyPreset("reverse", "8888", "8888")}>Charles 8888</button>
+          </div>
+          <Button variant="primary" icon={busy ? <LoaderCircle className="spin" size={14} /> : <Plus size={14} />} disabled={!online || busy} onClick={() => void createForward()}>创建映射</Button>
+        </div>
+      </Panel>
+      <Panel className="span-7" title="活跃 hdc 端口映射" action={<StatusBadge tone={forwards.length ? "success" : "neutral"}>{forwards.length} 条</StatusBadge>}>
+        {forwards.length ? <div className="mapping-list">
+          <div className="mapping-head"><span>方向</span><span>起点</span><span>目标</span><span>类型</span><span /></div>
+          {forwards.map((item, idx) => (
+            <div className="mapping-row" key={`${item.local}-${item.remote}-${idx}`}>
+              <span><StatusBadge tone={item.direction === "reverse" ? "purple" : "info"}>{item.direction === "reverse" ? "RPORT" : "FPORT"}</StatusBadge></span>
+              <code>{item.local}</code>
+              <code>{item.remote}</code>
+              <span className="inline-icon"><StatusDot status="success" />{item.taskType || "Active"}</span>
+              <span className="row-actions">
+                <button type="button" className="icon-button" title="复制映射" onClick={() => void writeClipboardText(`${item.local} -> ${item.remote}`).then(() => notify("success", "映射信息已复制"))}><Copy size={13} /></button>
+                <button type="button" className="icon-button danger-icon" disabled={busy} title="移除映射" onClick={() => void removeForward(item)}><Trash2 size={14} /></button>
+              </span>
+            </div>
+          ))}
+        </div> : <div className="quiet-state large"><Unplug size={25} /><strong>当前没有活跃 hdc 端口映射</strong><span>创建 `fport` 或 `rport` 后会在这里实时列出（`hdc fport ls`）。</span></div>}
+      </Panel>
+      <BuiltinProxyPanel activeDevice={device} notify={notify} record={record} />
     </div>
   </div>;
 }

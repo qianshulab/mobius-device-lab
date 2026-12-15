@@ -1,9 +1,9 @@
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpFromLine, Cable, ChevronRight, CircleStop, Copy, File, FileArchive, FileCode2, Folder, FolderLock, FolderOpen, HardDrive, Home, KeyRound, Link2, LoaderCircle, Network as NetworkIcon, Plus, RefreshCw, Save, Search, Settings2, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ArrowUpFromLine, Cable, ChevronRight, CircleStop, Copy, File, FileArchive, FileCode2, Folder, FolderLock, FolderOpen, HardDrive, Home, KeyRound, Link2, LoaderCircle, Network as NetworkIcon, Plus, RefreshCw, Save, Search, Settings2, ShieldAlert, ShieldCheck, Trash2, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, runningInDesktop } from "../lib/api";
 import { writeClipboardText } from "../lib/clipboard";
 import { chooseDirectory, chooseLocalFile } from "../lib/dialog";
-import { formatBytes } from "../lib/format";
+import { formatBytes, isMacPlatform } from "../lib/format";
 import type { Device, IosSshSession, RemoteFile } from "../types";
 import { Button, EmptyState, Field, InlineNotice, Modal, Panel, StatusBadge, Tabs } from "../components/Ui";
 
@@ -129,7 +129,12 @@ export default function FilesPage({ activeDevice, iosSession, onIosSessionChange
   const [selected, setSelected] = useState<string>();
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
+  const [sortBy, setSortBy] = useState<"name" | "size" | "modified">("name");
+  const [sortAsc, setSortAsc] = useState(true);
+  const [dragHover, setDragHover] = useState(false);
+  const [lastDownloadedPath, setLastDownloadedPath] = useState<string>();
   const [transfer, setTransfer] = useState<"upload" | "download" | null>(null);
+  const macPlatform = useMemo(isMacPlatform, []);
   const [localPath, setLocalPath] = useState("");
   const [remotePath, setRemotePath] = useState("");
   const [overwrite, setOverwrite] = useState(false);
@@ -191,6 +196,8 @@ export default function FilesPage({ activeDevice, iosSession, onIosSessionChange
     setFileError(undefined);
     setSelected(undefined);
     setSearch("");
+    setLastDownloadedPath(undefined);
+    setDragHover(false);
     setTransfer(null);
     setLocalPath("");
     setRemotePath("");
@@ -270,7 +277,55 @@ export default function FilesPage({ activeDevice, iosSession, onIosSessionChange
     if (loadPlatform === "android" || (loadPlatform === "ios" && loadSessionId)) void load(next); else setEntries([]);
   }, [allowedIosRoots, load, loadDeviceId, loadPlatform, loadSessionId]);
 
-  const filtered = useMemo(() => entries.filter((entry) => entry.name.toLowerCase().includes(search.toLowerCase())), [entries, search]);
+  const filtered = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    const list = entries.filter((entry) => !query || entry.name.toLowerCase().includes(query));
+    return [...list].sort((left, right) => {
+      const leftDir = left.kind === "directory" ? 0 : 1;
+      const rightDir = right.kind === "directory" ? 0 : 1;
+      if (leftDir !== rightDir) return leftDir - rightDir;
+      let cmp = 0;
+      if (sortBy === "size") cmp = (left.size ?? 0) - (right.size ?? 0);
+      else if (sortBy === "modified") cmp = (left.modified ?? "").localeCompare(right.modified ?? "");
+      else cmp = left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" });
+      return sortAsc ? cmp : -cmp;
+    });
+  }, [entries, search, sortAsc, sortBy]);
+  const toggleSort = (column: "name" | "size" | "modified") => {
+    if (sortBy === column) setSortAsc((current) => !current);
+    else { setSortBy(column); setSortAsc(column === "name"); }
+  };
+  const canDragUpload = !!activeDevice && (activeDevice.platform === "android" || (activeDevice.platform === "ios" && !!iosSession));
+  useEffect(() => {
+    if (!runningInDesktop() || !canDragUpload) {
+      setDragHover(false);
+      return;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/webview")
+      .then(({ getCurrentWebview }) => getCurrentWebview().onDragDropEvent((event) => {
+        if (event.payload.type === "enter" || event.payload.type === "over") {
+          setDragHover(true);
+        } else if (event.payload.type === "leave") {
+          setDragHover(false);
+        } else if (event.payload.type === "drop") {
+          setDragHover(false);
+          const dropped = event.payload.paths?.[0];
+          if (!dropped) return;
+          setLocalPath(dropped);
+          setRemotePath(path);
+          setOverwrite(false);
+          setTransfer("upload");
+        }
+      }))
+      .then((release) => { if (disposed) release(); else unlisten = release; })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [canDragUpload, path]);
   const selectedEntry = useMemo(() => entries.find((entry) => entry.path === selected), [entries, selected]);
   const crumbs = useMemo(() => {
     const normalizedPath = normalizeRemotePath(path);
@@ -311,6 +366,15 @@ export default function FilesPage({ activeDevice, iosSession, onIosSessionChange
       notify("success", operation === "upload" ? "上传完成" : "下载完成", `${device.name} · ${result.message}`);
       record(operation === "upload" ? "上传文件" : "下载文件", `${device.name} · ${operationRemotePath}`);
       if (!contextIsCurrent(device.id, sessionId)) return;
+      if (operation === "download") {
+        const remoteName = operationRemotePath.replace(/\/+$/, "").split("/").pop();
+        const isWinPath = /^[A-Za-z]:\\/.test(operationLocalPath);
+        const sep = isWinPath ? "\\" : "/";
+        const guessedPath = remoteName && !operationLocalPath.endsWith(remoteName)
+          ? `${operationLocalPath.replace(/[\\/]+$/, "")}${sep}${remoteName}`
+          : operationLocalPath;
+        setLastDownloadedPath(guessedPath);
+      }
       setTransfer(null);
       await load(operationDirectory);
     } catch (error) {
@@ -509,6 +573,14 @@ export default function FilesPage({ activeDevice, iosSession, onIosSessionChange
     }
   };
 
+  const revealLocalFile = async (targetPath: string) => {
+    try {
+      await api.revealLocalPath(targetPath);
+    } catch (error) {
+      notify("error", "无法打开本机位置", error instanceof Error ? error.message : String(error));
+    }
+  };
+
   const quickBookmarks = useMemo(() => {
     if (activeDevice?.platform === "android") {
       return [
@@ -539,6 +611,10 @@ export default function FilesPage({ activeDevice, iosSession, onIosSessionChange
 
   if (activeDevice.state !== "online" && !(activeDevice.platform === "ios" && activeDevice.state === "registered")) return (
     <div className="page files-page"><div className="page-heading"><div><span className="eyebrow">REMOTE FILE SYSTEM</span><h1>文件</h1><p>{activeDevice.name}</p></div></div><Panel><EmptyState icon={<HardDrive size={30} />} title="设备当前不可操作" detail="设备需要处于已连接并授权状态，才能读取或修改文件。" /></Panel></div>
+  );
+
+  if (activeDevice.platform === "harmony") return (
+    <div className="page files-page"><div className="page-heading"><div><span className="eyebrow">HARMONYOS DEVICE</span><h1>文件</h1><p>{activeDevice.name} · HarmonyOS HDC</p></div></div><Panel><EmptyState icon={<HardDrive size={30} />} title="鸿蒙设备暂通过 hdc 调试交互" detail="HarmonyOS 沙盒路径与文件收发请在“调试 → 鸿蒙 hdc 调试”使用 hdc shell，或在“应用”页安装与管理 HAP 应用。" /></Panel></div>
   );
 
   if (activeDevice.platform === "ios" && !iosSession) return (
@@ -594,7 +670,8 @@ export default function FilesPage({ activeDevice, iosSession, onIosSessionChange
         <div className="heading-actions"><Button icon={<ArrowDownToLine size={15} />} disabled={!selectedEntry || !["file", "link"].includes(selectedEntry.kind)} onClick={() => { if (!selectedEntry || !["file", "link"].includes(selectedEntry.kind)) return; setOverwrite(false); setTransfer("download"); setRemotePath(selectedEntry.path); }}>{selectedEntry?.kind === "link" ? "下载链接目标" : "下载"}</Button><Button icon={<ArrowUpFromLine size={15} />} onClick={() => { setOverwrite(false); setTransfer("upload"); setRemotePath(path); }}>上传</Button><Button variant="primary" icon={<Plus size={15} />} onClick={() => setNewFolder(true)}>新建目录</Button>{activeDevice.platform === "ios" && <Button variant="ghost" icon={<CircleStop size={14} />} onClick={() => void stopIosSession()}>断开 SSH</Button>}</div>
       </div>
 
-      <Panel className="file-manager-panel">
+      <Panel className={`file-manager-panel ${dragHover ? "file-drop-active" : ""}`}>
+        {dragHover && <div className="file-drop-overlay"><Upload size={26} /><strong>松开鼠标上传到当前目录</strong><code>{path}</code></div>}
         <div className="file-toolbar">
           <div className="nav-buttons"><button className="icon-button" onClick={navigateUp} disabled={normalizeRemotePath(path) === (activeDevice.platform === "ios" ? currentIosRoot : "/")} title="上一级"><ArrowLeft size={16} /></button><button className="icon-button" onClick={() => load(path)} title="刷新"><RefreshCw className={loading ? "spin" : ""} size={16} /></button></div>
           <form className="path-bar" onSubmit={(event) => { event.preventDefault(); void load(pathInput); }}><Home size={15} /><input value={pathInput} onChange={(e) => setPathInput(e.target.value)} aria-label="设备路径" /><button type="button" title="复制当前路径" aria-label="复制当前路径" onClick={() => void copyRemotePath(path)}><Copy size={14} /></button><button type="submit" title="前往路径" aria-label="前往路径"><ArrowRight size={15} /></button></form>
@@ -609,16 +686,29 @@ export default function FilesPage({ activeDevice, iosSession, onIosSessionChange
           {crumbs.map((crumb, index) => <span key={`${crumb}-${index}`}><ChevronRight size={13} /><button onClick={() => void load(activeDevice.platform === "ios" ? `${currentIosRoot}/${crumbs.slice(0, index + 1).join("/")}` : `/${crumbs.slice(0, index + 1).join("/")}`)}>{crumb}</button></span>)}
         </div>
         {fileError && <div className="file-inline-error"><InlineNotice tone="danger" title="文件操作未完成">{fileError}</InlineNotice></div>}
-        <div className="file-split-label"><span><HardDrive size={15} /> {activeDevice.name}</span><span>{filtered.length} 个项目</span></div>
+        {lastDownloadedPath && <div className="file-inline-error"><div className="saved-file-ribbon">
+          <span title={lastDownloadedPath}><strong>最近下载</strong><code>{lastDownloadedPath.split(/[\\/]/).pop()}</code></span>
+          <div className="saved-file-actions">
+            <Button variant="ghost" icon={<FolderOpen size={13} />} onClick={() => void revealLocalFile(lastDownloadedPath)}>{macPlatform ? "访达中显示" : "定位文件"}</Button>
+            <button type="button" className="icon-button" title="复制本机路径" onClick={() => void copyRemotePath(lastDownloadedPath)}><Copy size={12} /></button>
+            <button type="button" className="icon-button" title="关闭" onClick={() => setLastDownloadedPath(undefined)}><X size={12} /></button>
+          </div>
+        </div></div>}
+        <div className="file-split-label"><span><HardDrive size={15} /> {activeDevice.name}</span><span>{filtered.length} 个项目 · 单击选中 · 双击打开或下载{runningInDesktop() ? " · 支持拖入本机文件上传" : ""}</span></div>
         <div className="data-table file-table">
-          <div className="data-row data-head"><span>名称</span><span>大小</span><span>修改时间</span><span>权限 / 所有者</span><span /></div>
+          <div className="data-row data-head">
+            <button type="button" className={`sort-head ${sortBy === "name" ? "active" : ""}`} onClick={() => toggleSort("name")}>名称{sortBy === "name" && (sortAsc ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}</button>
+            <button type="button" className={`sort-head ${sortBy === "size" ? "active" : ""}`} onClick={() => toggleSort("size")}>大小{sortBy === "size" && (sortAsc ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}</button>
+            <button type="button" className={`sort-head ${sortBy === "modified" ? "active" : ""}`} onClick={() => toggleSort("modified")}>修改时间{sortBy === "modified" && (sortAsc ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}</button>
+            <span>权限 / 所有者</span><span />
+          </div>
           {loading && !entries.length ? <div className="file-loading"><LoaderCircle className="spin" size={20} />正在读取目录…</div> : filtered.map((entry) => (
-            <div className={`data-row ${selected === entry.path ? "selected" : ""}`} role="button" tabIndex={0} key={entry.path} onClick={() => entry.kind === "directory" ? void load(entry.path) : setSelected(entry.path)} onKeyDown={(event) => { if (event.target !== event.currentTarget || event.key !== "Enter") return; setSelected(entry.path); if (entry.kind === "directory" || entry.kind === "link") void load(entry.path); }}>
+            <div className={`data-row ${selected === entry.path ? "selected" : ""}`} role="button" tabIndex={0} key={entry.path} onClick={() => setSelected(entry.path)} onDoubleClick={() => { if (entry.kind === "directory" || entry.kind === "link") void load(entry.path); else { setSelected(entry.path); setOverwrite(false); setTransfer("download"); setRemotePath(entry.path); } }} onKeyDown={(event) => { if (event.target !== event.currentTarget || event.key !== "Enter") return; setSelected(entry.path); if (entry.kind === "directory" || entry.kind === "link") void load(entry.path); else { setOverwrite(false); setTransfer("download"); setRemotePath(entry.path); } }}>
               <span className="file-name" title={entry.linkTarget ? `链接到 ${entry.linkTarget}` : entry.name}>{fileIcon(entry)}<strong>{entry.name}</strong>{entry.kind === "directory" && <StatusBadge>目录</StatusBadge>}{entry.kind === "link" && <StatusBadge tone="info">链接</StatusBadge>}</span>
               <span>{entry.kind === "directory" ? "—" : formatBytes(entry.size)}</span>
               <span>{entry.modified ?? "—"}</span>
               <span><code>{entry.permissions ?? "—"}</code><small>{entry.owner ?? ""}</small></span>
-              <span className="row-actions"><button type="button" className="icon-button" title={`复制路径：${entry.path}`} aria-label={`复制路径 ${entry.name}`} onClick={(event) => { event.stopPropagation(); void copyRemotePath(entry.path); }}><Copy size={14} /></button>{["file", "link"].includes(entry.kind) && <button type="button" className="icon-button" title={`下载 ${entry.name}`} aria-label={`下载 ${entry.name}`} onClick={(event) => { event.stopPropagation(); setSelected(entry.path); setOverwrite(false); setTransfer("download"); setRemotePath(entry.path); }}><ArrowDownToLine size={14} /></button>}{entry.kind === "link" && <button type="button" className="icon-button" title={`尝试打开链接 ${entry.name}`} aria-label={`尝试打开链接 ${entry.name}`} onClick={(event) => { event.stopPropagation(); setSelected(entry.path); void load(entry.path); }}><FolderOpen size={15} /></button>}<button type="button" className="icon-button danger-icon" onClick={(e) => { e.stopPropagation(); setDeleteTarget(entry); }} aria-label={`删除 ${entry.name}`}><Trash2 size={15} /></button></span>
+              <span className="row-actions">{entry.kind === "directory" && <button type="button" className="icon-button" title={`进入目录 ${entry.name}`} aria-label={`进入目录 ${entry.name}`} onClick={(event) => { event.stopPropagation(); void load(entry.path); }}><FolderOpen size={14} /></button>}<button type="button" className="icon-button" title={`复制路径：${entry.path}`} aria-label={`复制路径 ${entry.name}`} onClick={(event) => { event.stopPropagation(); void copyRemotePath(entry.path); }}><Copy size={14} /></button>{["file", "link"].includes(entry.kind) && <button type="button" className="icon-button" title={`下载 ${entry.name}`} aria-label={`下载 ${entry.name}`} onClick={(event) => { event.stopPropagation(); setSelected(entry.path); setOverwrite(false); setTransfer("download"); setRemotePath(entry.path); }}><ArrowDownToLine size={14} /></button>}{entry.kind === "link" && <button type="button" className="icon-button" title={`尝试打开链接 ${entry.name}`} aria-label={`尝试打开链接 ${entry.name}`} onClick={(event) => { event.stopPropagation(); setSelected(entry.path); void load(entry.path); }}><FolderOpen size={15} /></button>}<button type="button" className="icon-button danger-icon" onClick={(e) => { e.stopPropagation(); setDeleteTarget(entry); }} aria-label={`删除 ${entry.name}`}><Trash2 size={15} /></button></span>
             </div>
           ))}
           {!loading && !filtered.length && <EmptyState icon={<FolderOpen size={27} />} title={search ? "没有匹配项目" : "目录为空"} detail={search ? "清除筛选词后查看全部项目。" : "可以上传文件或在此创建新目录。"} />}

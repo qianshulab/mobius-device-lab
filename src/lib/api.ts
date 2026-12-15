@@ -1,6 +1,6 @@
 import SparkMD5 from "spark-md5";
 import type { SelectedPackageFile } from "./dialog";
-import type { AndroidAppAction, AndroidAppOperationResult, AndroidAttackSurface, AndroidCaptureHealth, AndroidComponentTestRequest, AndroidDrozerEnvironment, AndroidForegroundInfo, AndroidFridaEnvironment, AndroidScreenRecordingSession, AndroidScreenStream, AndroidSecurityAuditReport, CaCertInfo, CreateIosPortTunnelRequest, Device, FridaServerResult, HarmonyInstalledApp, InstalledApp, IosAppCapabilities, IosAppExportResult, IosDeviceAction, IosDeviceActionConfirmation, IosDeviceActionResult, IosDiagnosticKind, IosDiagnosticResult, IosFridaServerResult, IosHostDiagnosticKind, IosHostDiagnosticResult, IosInstalledApp, IosPackageInstallResult, IosPackageInstallerId, IosPortTunnel, IosScreenCapability, IosSshConnectionTest, IosSshSession, IosSshSessionRequest, LocalSubnetInfo, MediaCaptureResult, OperationResult, PackageAnalysis, PackagePermission, PackageTransferResult, PortMapping, RemoteFile, SandboxFilePreview, SandboxListing, ScanResult, ScreenFrame, ToolchainConfiguration, ToolHealth } from "../types";
+import type { AndroidAppAction, AndroidAppOperationResult, AndroidAttackSurface, AndroidCaptureHealth, AndroidComponentTestRequest, AndroidDrozerEnvironment, AndroidForegroundInfo, AndroidFridaEnvironment, AndroidLogcatSnapshot, AndroidScreenRecordingSession, AndroidScreenStream, AndroidSecurityAuditReport, BuiltinProxySnapshot, BuiltinProxyStatus, CaCertInfo, CreateIosPortTunnelRequest, Device, DexSearchResult, FridaServerResult, HarmonyInstalledApp, HarmonyPortForward, InstalledApp, IosAppCapabilities, IosAppExportResult, IosDeviceAction, IosDeviceActionConfirmation, IosDeviceActionResult, IosDiagnosticKind, IosDiagnosticResult, IosFridaServerResult, IosHostDiagnosticKind, IosHostDiagnosticResult, IosInstalledApp, IosPackageInstallResult, IosPackageInstallerId, IosPortTunnel, IosScreenCapability, IosSshConnectionTest, IosSshSession, IosSshSessionRequest, LocalSubnetInfo, MediaCaptureResult, OperationResult, PackageAnalysis, PackageArchiveListing, PackageEntryPreview, PackagePermission, PackageTransferResult, PortMapping, RemoteFile, SandboxFilePreview, SandboxListing, SavedFridaScript, ScanResult, ScreenFrame, SqliteInspection, SqliteTablePreview, ToolchainConfiguration, ToolHealth } from "../types";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -267,6 +267,14 @@ async function call<T>(command: string, args: Record<string, unknown> | undefine
 }
 
 const ok = (message: string): OperationResult => ({ success: true, message });
+let previewBuiltinProxyState: BuiltinProxyStatus = {
+  running: false,
+  bindAddress: "127.0.0.1",
+  port: 8899,
+  capturedCount: 0,
+  riskyCount: 0,
+  uniqueHosts: 0,
+};
 
 const mockAndroidAppAction = (serial: string, packageName: string, action: AndroidAppAction, message: string): AndroidAppOperationResult => ({
   success: true,
@@ -707,8 +715,111 @@ export const api = {
     { bundleName: "com.huawei.hmos.settings" },
     { bundleName: "com.example.harmony.demo" },
   ]),
+  uninstallHarmonyApp: (connectKey: string, bundleName: string) => call<OperationResult>("uninstall_harmony_app", { connectKey, bundleName }, () => ok(`已卸载鸿蒙应用 ${bundleName}`)),
   runHarmonyShell: (connectKey: string, command: string) => call<OperationResult>("run_harmony_shell", { connectKey, command }, () => ({ ...ok("HarmonyOS 命令完成"), stdout: `[harmony] ${command}` })),
   captureHarmonyHilog: (connectKey: string, maxLines = 200) => call<OperationResult>("capture_harmony_hilog", { connectKey, maxLines }, () => ({ ...ok("hilog 采集完成"), stdout: "12-11 18:00:00.123  1024  1024 I A00000/Demo: HarmonyOS hilog preview" })),
+  listHarmonyPortForwards: (connectKey: string) => call<HarmonyPortForward[]>("list_harmony_port_forwards", { connectKey }, () => []),
+  createHarmonyPortForward: (connectKey: string, direction: "forward" | "reverse", localPort: number, remotePort: number) =>
+    call<OperationResult>("create_harmony_port_forward", { connectKey, direction, localPort, remotePort }, () => ok(`HarmonyOS ${direction} tcp:${localPort} ↔ tcp:${remotePort}`)),
+  removeHarmonyPortForward: (connectKey: string, local: string, remote: string) =>
+    call<OperationResult>("remove_harmony_port_forward", { connectKey, local, remote }, () => ok(`已移除 ${local} → ${remote}`)),
+  revealLocalPath: (path: string) => call<OperationResult>("reveal_local_path", { path }, () => ok(`已定位 ${path}`)),
+  captureAndroidLogcat: (serial: string, options: { minLevel?: string; packageName?: string; maxLines?: number } = {}) =>
+    call<AndroidLogcatSnapshot>("capture_android_logcat", {
+      serial,
+      ...(options.minLevel ? { minLevel: options.minLevel } : {}),
+      ...(options.packageName?.trim() ? { packageName: options.packageName.trim() } : {}),
+      ...(options.maxLines ? { maxLines: options.maxLines } : {}),
+    }, () => ({
+      serial,
+      level: options.minLevel ?? "V",
+      packageName: options.packageName?.trim() || undefined,
+      pid: options.packageName?.trim() ? 4820 : undefined,
+      lineCount: 3,
+      output: "12-15 18:01:02.114 I/ActivityManager( 1280): Start proc 4820:com.example.demo/u0a248\n12-15 18:01:02.455 W/OkHttpClient( 4820): Cleartext HTTP traffic detected\n12-15 18:01:03.002 E/SSLTrust( 4820): Certificate pinning check failed",
+      warnings: [],
+    })),
+  clearAndroidLogcat: (serial: string) => call<OperationResult>("clear_android_logcat", { serial }, () => ok("Logcat 缓冲已清空")),
+  saveFridaScript: (name: string, content: string) => call<SavedFridaScript>("save_frida_script", { name, content }, () => ({ name: `${name}.js`, path: `/tmp/mobius-frida-scripts/${name}.js`, sizeBytes: content.length })),
+  inspectLocalSqlite: (path: string, maxRowsPerTable = 30) => call<SqliteInspection>("inspect_local_sqlite", { path, maxRowsPerTable }, () => ({
+    sourceLabel: path.split(/[\\/]/).pop() ?? path,
+    fileSize: 32768,
+    encrypted: false,
+    sqliteVersion: "3.45.1",
+    tables: [{ name: "users", kind: "table", rowCount: 2, sql: "CREATE TABLE users (id INTEGER, username TEXT, token TEXT)", columns: ["id", "username", "token"], sampleRows: [["1", "demo", "eyJhbGciOi..."]] }],
+    sensitiveHits: [{ tableName: "users", columnName: "token", preview: "eyJhbGciOi..." }],
+    warnings: [],
+  })),
+  queryLocalSqliteTable: (path: string, tableName: string, keyword?: string, limit = 150) => call<SqliteTablePreview>("query_local_sqlite_table", { path, tableName, ...(keyword ? { keyword } : {}), limit }, () => ({
+    tableName,
+    totalRows: 2,
+    matchedRows: 1,
+    columns: ["id", "username", "token"],
+    rows: [["1", "demo", "eyJhbGciOi..."]],
+    truncated: false,
+  })),
+  inspectAndroidSandboxSqlite: (serial: string, packageName: string, relativePath: string) => call<SqliteInspection>("inspect_android_sandbox_sqlite", { serial, packageName, relativePath }, () => ({
+    sourceLabel: `/data/data/${packageName}/${relativePath} (root)`,
+    fileSize: 24576,
+    encrypted: false,
+    sqliteVersion: "3.45.1",
+    tables: [{ name: "session_cache", kind: "table", rowCount: 1, sql: "CREATE TABLE session_cache (k TEXT, v TEXT)", columns: ["k", "v"], sampleRows: [["access_token", "demo_token_value"]] }],
+    sensitiveHits: [{ tableName: "session_cache", columnName: "v", preview: "demo_token_value" }],
+    warnings: [],
+  })),
+  listPackageArchiveEntries: (path: string) => call<PackageArchiveListing>("list_package_archive_entries", { path }, () => ({
+    totalEntries: 3,
+    truncated: false,
+    dexCount: 1,
+    nativeCount: 1,
+    configCount: 1,
+    certCount: 0,
+    webCount: 0,
+    entries: [
+      { path: "AndroidManifest.xml", category: "config", size: 4200, compressedSize: 1600 },
+      { path: "classes.dex", category: "dex", size: 2400000, compressedSize: 920000 },
+      { path: "lib/arm64-v8a/libnative.so", category: "native", size: 512000, compressedSize: 210000 },
+    ],
+  })),
+  readPackageArchiveEntry: (path: string, entryPath: string, stringsFilter?: string) => call<PackageEntryPreview>("read_package_archive_entry", { path, entryPath, ...(stringsFilter ? { stringsFilter } : {}) }, () => ({
+    entryPath,
+    decoder: "预览模式",
+    sizeBytes: 1024,
+    content: "<manifest package=\"com.example.demo\" />",
+    truncated: false,
+    sensitiveHits: [],
+  })),
+  searchPackageDex: (path: string, query?: string, preset?: string) => call<DexSearchResult>("search_package_dex", { path, ...(query ? { query } : {}), ...(preset ? { preset } : {}) }, () => ({
+    dexFiles: ["classes.dex"],
+    totalClasses: 120,
+    totalMethods: 1840,
+    totalStrings: 3420,
+    queryLabel: preset || query || "默认",
+    hits: [{ dexFile: "classes.dex", kind: "method", className: "com.example.NetGuard", member: "checkServerTrusted", matchedRule: "SSL 信任管理器 / Pinning" }],
+    truncated: false,
+    warnings: [],
+  })),
+  startBuiltinProxy: (port = 8899, bindAllInterfaces = false) => call<BuiltinProxyStatus>("start_builtin_proxy", { port, bindAllInterfaces }, () => {
+    previewBuiltinProxyState = {
+      running: true,
+      bindAddress: bindAllInterfaces ? "0.0.0.0" : "127.0.0.1",
+      port,
+      capturedCount: 0,
+      riskyCount: 0,
+      uniqueHosts: 0,
+    };
+    return { ...previewBuiltinProxyState };
+  }),
+  stopBuiltinProxy: () => call<BuiltinProxyStatus>("stop_builtin_proxy", undefined, () => {
+    previewBuiltinProxyState = { ...previewBuiltinProxyState, running: false, port: 0 };
+    return { ...previewBuiltinProxyState };
+  }),
+  getBuiltinProxySnapshot: (limit = 200) => call<BuiltinProxySnapshot>("get_builtin_proxy_snapshot", { limit }, () => ({
+    status: { ...previewBuiltinProxyState },
+    hosts: [],
+    entries: [],
+  })),
+  clearBuiltinProxyEntries: () => call<OperationResult>("clear_builtin_proxy_entries", undefined, () => ok("已清空监听记录")),
 };
 
 export const runningInDesktop = isTauri;

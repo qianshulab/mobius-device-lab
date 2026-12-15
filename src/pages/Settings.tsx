@@ -1,8 +1,9 @@
-import { AlertCircle, AppWindow, CheckCircle2, ChevronRight, FolderDown, Info, KeyRound, Laptop, Network, Palette, RefreshCw, Save, ShieldCheck, TerminalSquare, Wrench } from "lucide-react";
+import { AlertCircle, AppWindow, CheckCircle2, ChevronRight, FolderDown, FolderOpen, Info, KeyRound, Laptop, Network, Palette, RefreshCw, Save, ShieldCheck, TerminalSquare, Wrench } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import packageMetadata from "../../package.json";
 import type { AppSettings, ToolHealth } from "../types";
 import { Button, Field, InlineNotice, Panel, StatusBadge, StatusDot } from "../components/Ui";
+import { api, runningInDesktop } from "../lib/api";
 import { chooseDirectory, chooseLocalFile } from "../lib/dialog";
 
 interface SettingsProps {
@@ -59,10 +60,10 @@ export default function SettingsPage({ settings, tools, group, onGroupChange, on
       <div className="page-heading"><div><span className="eyebrow">WORKSPACE CONFIGURATION</span><h1>设置</h1><p>工具位置、网络范围、安全策略与应用信息。</p></div>{dirty && <Button variant="primary" icon={<Save size={15} />} onClick={() => onSave(draft)}>保存更改</Button>}</div>
       <div className="settings-layout">
         <nav className="settings-nav">{groups.map(({ id, label, icon: Icon }) => <button key={id} className={group === id ? "active" : ""} onClick={() => onGroupChange(id)}><Icon size={16} /><span>{label}</span><ChevronRight size={14} /></button>)}</nav>
-        <main className="settings-content">
+        <div className="settings-content">
           {group === "toolchain" && <>
             <Panel title="工具链状态" action={<Button variant="ghost" icon={<RefreshCw size={14} />} onClick={onRefreshTools}>重新检测</Button>}>
-              <div className="settings-tools">{tools.map((tool) => <div key={tool.id} title={tool.purpose}><StatusDot status={tool.state === "ready" ? "success" : tool.state === "warning" ? "warning" : "error"} /><div><strong>{tool.name}{tool.required && <em>核心</em>}</strong><span>{tool.path ?? tool.hint ?? tool.installHint ?? "未找到"}</span></div><code>{tool.source ? sourceLabel[tool.source] : tool.version || "—"}</code>{tool.state === "ready" ? <StatusBadge tone="success">就绪</StatusBadge> : <button type="button" className="text-button" onClick={() => locateToolConfiguration(tool.id)}>{tool.state === "warning" ? "检查" : "配置"}</button>}</div>)}</div>
+              <div className="settings-tools">{tools.map((tool) => <div key={tool.id} title={tool.purpose}><StatusDot status={tool.state === "ready" ? "success" : !tool.required ? "muted" : tool.state === "warning" ? "warning" : "error"} /><div><strong>{tool.name}{tool.required ? <em>核心</em> : <em className="optional-em">可选</em>}</strong><span>{tool.path ?? tool.hint ?? tool.installHint ?? "未找到"}</span></div><code>{tool.source ? sourceLabel[tool.source] : tool.version || "—"}</code>{tool.state === "ready" ? <StatusBadge tone="success">就绪</StatusBadge> : !tool.required ? <StatusBadge>可选未装</StatusBadge> : <button type="button" className="text-button" onClick={() => locateToolConfiguration(tool.id)}>{tool.state === "warning" ? "检查" : "配置"}</button>}</div>)}</div>
             </Panel>
             <Panel title="自定义与受控工具目录">
               <div className="tool-path-grid">
@@ -72,6 +73,14 @@ export default function SettingsPage({ settings, tools, group, onGroupChange, on
                 <Field label="Mobius 受控工具目录" hint="适合组织统一分发经审核的多工具目录。"><div className="path-input"><input id="tool-path-managed" value={draft.managedToolsPath} onChange={(event) => set("managedToolsPath", event.target.value)} placeholder="可选" /><button type="button" onClick={async () => { const selected = await chooseDirectory("选择 Mobius 受控工具目录"); if (selected) set("managedToolsPath", selected); }}>选择</button></div></Field>
               </div>
               <div className="tool-path-footer"><span>内置版本默认直接可用；这里只用于开发者明确覆盖。保存时会验证绝对路径和可执行权限。</span><Button variant="ghost" onClick={() => setDraft((current) => ({ ...current, adbPath: "", scrcpyPath: "", fridaPath: "", iosToolsPath: "", managedToolsPath: "" }))}>恢复内置优先</Button></div>
+            </Panel>
+            <Panel title="内置零依赖原生安全引擎（已静态封装进主程序，无需宿主环境）" action={<StatusBadge tone="success">7/7 开箱即用</StatusBadge>}>
+              <div className="security-principles">
+                <div><CheckCircle2 /><span><strong>SQLite3 只读引擎 + 加密识别</strong><small>静态集成开源 SQLite3，直读 Android 沙盒/本地 .db，自动识别 SQLCipher / WCDB。</small></span></div>
+                <div><CheckCircle2 /><span><strong>纯 Rust DEX / AXML / BPlist 解码</strong><small>免 Java / JADX / apktool，直接解码二进制清单、提取 .so strings、检索 DEX 安全风险点。</small></span></div>
+                <div><CheckCircle2 /><span><strong>内置 HTTP/HTTPS 流量监听代理</strong><small>免 Burp / Python，一键开启本机或局域网抓包，自动标记明文凭据并复制 curl。</small></span></div>
+                <div><CheckCircle2 /><span><strong>checksec / X.509 / Frida 武器库</strong><small>内置 ELF/Mach-O 保护检测、OpenSSL CA 哈希计算与 6 套离线 Frida 实战绕过脚本。</small></span></div>
+              </div>
             </Panel>
             <Panel title="工具查找策略">
               <div className="security-principles"><div><AppWindow /><span><strong>1 · 安装后即用</strong><small>发行包内置 ADB、scrcpy/Server、FFmpeg、AAPT2 和 go-ios。</small></span></div><div><TerminalSquare /><span><strong>2 · 可控覆盖</strong><small>明确选择的单个工具或组织目录可覆盖默认版本；失效时安全回到随包版本。</small></span></div><div><KeyRound /><span><strong>3 · 系统集成</strong><small>最后才查找 Android SDK 与系统工具；来源和实际路径始终可见。</small></span></div><div><Laptop /><span><strong>Frida Server 例外</strong><small>设备端 Server 仍由用户按具体版本和 ABI 上传，不随包提供。</small></span></div></div>
@@ -92,8 +101,8 @@ export default function SettingsPage({ settings, tools, group, onGroupChange, on
           {group === "storage" && <>
             <Panel title="电脑端保存目录">
               <div className="settings-form">
-                <Field label="截图与录屏默认目录" hint="留空时每次保存都会询问；复制截图到剪贴板不需要目录。"><div className="path-input"><input value={draft.mediaDirectory} onChange={(event) => set("mediaDirectory", event.target.value)} placeholder="每次询问" /><button type="button" onClick={async () => { const selected = await chooseDirectory("选择截图与录屏保存目录"); if (selected) set("mediaDirectory", selected); }}>选择</button></div></Field>
-                <Field label="应用包导出默认目录" hint="配置后，导出 APK 或 iOS .app 分析归档时不再重复选择目录。"><div className="path-input"><input value={draft.appExportDirectory} onChange={(event) => set("appExportDirectory", event.target.value)} placeholder="每次询问" /><button type="button" onClick={async () => { const selected = await chooseDirectory("选择应用包导出目录"); if (selected) set("appExportDirectory", selected); }}>选择</button></div></Field>
+                <Field label="截图与录屏默认目录" hint="留空时每次保存都会询问；复制截图到剪贴板不需要目录。"><div className="path-input"><input value={draft.mediaDirectory} onChange={(event) => set("mediaDirectory", event.target.value)} placeholder="每次询问" /><button type="button" onClick={async () => { const selected = await chooseDirectory("选择截图与录屏保存目录"); if (selected) set("mediaDirectory", selected); }}>选择</button>{runningInDesktop() && draft.mediaDirectory.trim() && <button type="button" title="在系统文件管理器中打开目录" onClick={() => void api.revealLocalPath(draft.mediaDirectory.trim()).catch(() => undefined)}><FolderOpen size={13} /></button>}</div></Field>
+                <Field label="应用包导出默认目录" hint="配置后，导出 APK 或 iOS .app 分析归档时不再重复选择目录。"><div className="path-input"><input value={draft.appExportDirectory} onChange={(event) => set("appExportDirectory", event.target.value)} placeholder="每次询问" /><button type="button" onClick={async () => { const selected = await chooseDirectory("选择应用包导出目录"); if (selected) set("appExportDirectory", selected); }}>选择</button>{runningInDesktop() && draft.appExportDirectory.trim() && <button type="button" title="在系统文件管理器中打开目录" onClick={() => void api.revealLocalPath(draft.appExportDirectory.trim()).catch(() => undefined)}><FolderOpen size={13} /></button>}</div></Field>
               </div>
               {(draft.mediaDirectory || draft.appExportDirectory) && <div className="button-row"><Button variant="ghost" onClick={() => setDraft((current) => ({ ...current, mediaDirectory: "", appExportDirectory: "" }))}>全部改为每次询问</Button></div>}
             </Panel>
@@ -117,10 +126,10 @@ export default function SettingsPage({ settings, tools, group, onGroupChange, on
 
           {group === "about" && <Panel className="about-panel">
             <div className="about-hero"><img src="/brand/mobius-mark.png" alt="Mobius" /><div><h2>Mobius</h2><p>Mobile Device Workbench</p><StatusBadge tone="warning">PREVIEW {packageMetadata.version}</StatusBadge></div></div>
-            <p className="about-copy">为自有 Android 与越狱 iOS 测试设备打造的本地开发调试与管理工作台。一个代码库，面向 Windows、Linux 与 macOS 分别构建原生安装包。</p>
+            <p className="about-copy">为自有 Android、越狱 iOS 与 HarmonyOS 测试设备打造的本地兼容性分析与安全评估工作台。统一代码库，面向 macOS（Apple Silicon / Intel）、Windows 与 Linux 构建原生安装包。</p>
             <div className="about-meta"><span>界面：React + TypeScript</span><span>本机核心：Rust + Tauri 2</span><span>默认无遥测</span></div>
           </Panel>}
-        </main>
+        </div>
       </div>
     </div>
   );

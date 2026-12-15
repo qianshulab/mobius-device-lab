@@ -95,3 +95,27 @@ export async function chooseCertificateFile(): Promise<string | null> {
   });
   return typeof selected === "string" ? selected : null;
 }
+
+export async function chooseScriptFile(): Promise<string | null> {
+  if (!isDesktop()) return "/Users/demo/scripts/hook.js";
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    title: "选择 Frida 脚本 (.js / .ts)",
+    filters: [{ name: "Frida 脚本", extensions: ["js", "ts"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function chooseSqliteFile(): Promise<string | null> {
+  if (!isDesktop()) return "/Users/demo/Downloads/app.db";
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    title: "选择 SQLite 数据库文件 (.db / .sqlite / .sqlite3)",
+    filters: [{ name: "SQLite 数据库", extensions: ["db", "sqlite", "sqlite3", "db3"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}

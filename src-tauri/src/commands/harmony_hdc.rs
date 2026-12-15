@@ -1,6 +1,9 @@
 use super::blocking_api;
 use crate::{
-    models::{ApiError, ApiResult, AppResult, Device, HarmonyInstalledApp, OperationResult},
+    models::{
+        ApiError, ApiResult, AppResult, Device, HarmonyInstalledApp, HarmonyPortForward,
+        OperationResult,
+    },
     runner::{run_checked, run_process},
     validation,
 };
@@ -219,6 +222,179 @@ pub async fn capture_harmony_hilog(
     .await
 }
 
+#[tauri::command]
+pub async fn uninstall_harmony_app(
+    connect_key: String,
+    bundle_name: String,
+) -> ApiResult<OperationResult> {
+    blocking_api(move || {
+        validation::serial(&connect_key)?;
+        validation::package_name(&bundle_name)?;
+        let out = run_checked(
+            "hdc",
+            &[
+                "-t".into(),
+                connect_key,
+                "uninstall".into(),
+                bundle_name.clone(),
+            ],
+            HDC_INSTALL_TIMEOUT,
+        )?;
+        Ok(out.into_operation(format!("已卸载鸿蒙应用：{bundle_name}")))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_harmony_port_forwards(connect_key: String) -> ApiResult<Vec<HarmonyPortForward>> {
+    blocking_api(move || {
+        validation::serial(&connect_key)?;
+        let out = run_checked(
+            "hdc",
+            &[
+                "-t".into(),
+                connect_key.clone(),
+                "fport".into(),
+                "ls".into(),
+            ],
+            HDC_TIMEOUT,
+        )?;
+        Ok(parse_hdc_fport_ls(&connect_key, &out.stdout))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_harmony_port_forward(
+    connect_key: String,
+    direction: String,
+    local_port: u16,
+    remote_port: u16,
+) -> ApiResult<OperationResult> {
+    blocking_api(move || {
+        validation::serial(&connect_key)?;
+        if local_port == 0 || remote_port == 0 {
+            return Err(ApiError::new(
+                "invalid_port",
+                "Port numbers must be between 1 and 65535",
+            ));
+        }
+        let subcmd = match direction.trim().to_ascii_lowercase().as_str() {
+            "forward" | "fport" => "fport",
+            "reverse" | "rport" => "rport",
+            _ => {
+                return Err(ApiError::new(
+                    "invalid_direction",
+                    "Direction must be 'forward' or 'reverse'",
+                ))
+            }
+        };
+        let local = format!("tcp:{local_port}");
+        let remote = format!("tcp:{remote_port}");
+        let args = if subcmd == "fport" {
+            vec![
+                "-t".into(),
+                connect_key,
+                "fport".into(),
+                local.clone(),
+                remote.clone(),
+            ]
+        } else {
+            vec![
+                "-t".into(),
+                connect_key,
+                "rport".into(),
+                remote.clone(),
+                local.clone(),
+            ]
+        };
+        let out = run_checked("hdc", &args, HDC_TIMEOUT)?;
+        Ok(out.into_operation(format!("HarmonyOS {subcmd} 已建立：{local} ↔ {remote}")))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_harmony_port_forward(
+    connect_key: String,
+    local: String,
+    remote: String,
+) -> ApiResult<OperationResult> {
+    blocking_api(move || {
+        validation::serial(&connect_key)?;
+        validate_hdc_port_endpoint(&local)?;
+        validate_hdc_port_endpoint(&remote)?;
+        let out = run_checked(
+            "hdc",
+            &[
+                "-t".into(),
+                connect_key,
+                "fport".into(),
+                "rm".into(),
+                local.clone(),
+                remote.clone(),
+            ],
+            HDC_TIMEOUT,
+        )?;
+        Ok(out.into_operation(format!("已移除 HarmonyOS 端口映射：{local} → {remote}")))
+    })
+    .await
+}
+
+fn validate_hdc_port_endpoint(endpoint: &str) -> AppResult<()> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 96
+        || !trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '-' | '.' | '/'))
+    {
+        return Err(ApiError::new(
+            "invalid_endpoint",
+            "HarmonyOS port endpoint contains unsupported characters",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn parse_hdc_fport_ls(connect_key: &str, stdout: &str) -> Vec<HarmonyPortForward> {
+    let mut forwards = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("[empty]") {
+            continue;
+        }
+        // Standard hdc fport ls formats:
+        //   "123456    tcp:8080 tcp:8080    [Forward]"
+        //   "123456    tcp:9222 tcp:9222    [Reverse]"
+        // or without leading task id:
+        //   "tcp:8080 tcp:8080 [Forward]"
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let task_raw = parts.last().copied().unwrap_or("[Forward]");
+        let is_reverse = task_raw.to_ascii_lowercase().contains("reverse");
+        let direction = if is_reverse { "reverse" } else { "forward" };
+        let endpoints: Vec<&str> = parts
+            .iter()
+            .copied()
+            .filter(|part| part.contains(':') && !part.starts_with('['))
+            .collect();
+        if endpoints.len() < 2 {
+            continue;
+        }
+        forwards.push(HarmonyPortForward {
+            connect_key: connect_key.to_string(),
+            direction: direction.to_string(),
+            local: endpoints[0].to_string(),
+            remote: endpoints[1].to_string(),
+            task_type: task_raw.trim_matches(|c| c == '[' || c == ']').to_string(),
+        });
+    }
+    forwards
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +412,20 @@ mod tests {
         assert_eq!(apps.len(), 2);
         assert_eq!(apps[0].bundle_name, "com.huawei.hmos.settings");
         assert_eq!(apps[1].bundle_name, "com.demo.harmony.shop");
+    }
+
+    #[test]
+    fn parses_hdc_fport_ls_lines() {
+        assert!(parse_hdc_fport_ls("dev1", "[Empty]\n").is_empty());
+        let sample = "\
+1024    tcp:27042 tcp:27042    [Forward]\n\
+1025    tcp:8080 tcp:8080    [Reverse]\n";
+        let list = parse_hdc_fport_ls("dev1", sample);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].direction, "forward");
+        assert_eq!(list[0].local, "tcp:27042");
+        assert_eq!(list[0].remote, "tcp:27042");
+        assert_eq!(list[1].direction, "reverse");
+        assert_eq!(list[1].task_type, "Reverse");
     }
 }

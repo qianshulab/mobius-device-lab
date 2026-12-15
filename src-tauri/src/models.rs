@@ -1677,3 +1677,179 @@ pub struct SandboxFilePreview {
 pub struct HarmonyInstalledApp {
     pub bundle_name: String,
 }
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HarmonyPortForward {
+    pub connect_key: String,
+    pub direction: String,
+    pub local: String,
+    pub remote: String,
+    pub task_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidLogcatSnapshot {
+    pub serial: String,
+    pub level: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    pub line_count: usize,
+    pub output: String,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteTableSummary {
+    pub name: String,
+    pub kind: String,
+    pub row_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sql: Option<String>,
+    pub columns: Vec<String>,
+    pub sample_rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteSensitiveHit {
+    pub table_name: String,
+    pub column_name: String,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteInspection {
+    pub source_label: String,
+    pub file_size: u64,
+    pub encrypted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encryption_hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header_hex: Option<String>,
+    pub sqlite_version: String,
+    pub tables: Vec<SqliteTableSummary>,
+    pub sensitive_hits: Vec<SqliteSensitiveHit>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteTablePreview {
+    pub table_name: String,
+    pub total_rows: i64,
+    pub matched_rows: usize,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageArchiveEntry {
+    pub path: String,
+    pub category: String,
+    pub size: u64,
+    pub compressed_size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageArchiveListing {
+    pub total_entries: usize,
+    pub truncated: bool,
+    pub dex_count: usize,
+    pub native_count: usize,
+    pub config_count: usize,
+    pub cert_count: usize,
+    pub web_count: usize,
+    pub entries: Vec<PackageArchiveEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageEntryPreview {
+    pub entry_path: String,
+    pub decoder: String,
+    pub size_bytes: u64,
+    pub content: String,
+    pub truncated: bool,
+    pub sensitive_hits: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DexSearchHit {
+    pub dex_file: String,
+    pub kind: String,
+    pub class_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
+    pub matched_rule: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DexSearchResult {
+    pub dex_files: Vec<String>,
+    pub total_classes: usize,
+    pub total_methods: usize,
+    pub total_strings: usize,
+    pub query_label: String,
+    pub hits: Vec<DexSearchHit>,
+    pub truncated: bool,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinProxyEntry {
+    pub id: u64,
+    pub timestamp: String,
+    pub protocol: String,
+    pub method: String,
+    pub host: String,
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
+    pub duration_ms: u64,
+    pub request_bytes: u64,
+    pub response_bytes: u64,
+    pub request_headers: String,
+    pub request_body: String,
+    pub response_headers: String,
+    pub response_body: String,
+    pub risk_flags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinProxyStatus {
+    pub running: bool,
+    pub bind_address: String,
+    pub port: u16,
+    pub captured_count: usize,
+    pub risky_count: usize,
+    pub unique_hosts: usize,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinProxySnapshot {
+    pub status: BuiltinProxyStatus,
+    pub hosts: Vec<String>,
+    pub entries: Vec<BuiltinProxyEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFridaScript {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+}

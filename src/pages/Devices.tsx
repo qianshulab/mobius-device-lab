@@ -1,9 +1,10 @@
-import { AppWindow, Cable, Camera, ChevronRight, Clipboard, Copy, FolderSync, KeyRound, LoaderCircle, MonitorSmartphone, Network, Pause, Play, RefreshCw, Search, ShieldCheck, Smartphone, TerminalSquare, Trash2, Usb, Video, Wifi } from "lucide-react";
+import { AppWindow, Cable, Camera, ChevronRight, Clipboard, Copy, FolderOpen, FolderSync, KeyRound, LoaderCircle, MonitorSmartphone, Network, Pause, Play, RefreshCw, Search, ShieldCheck, Smartphone, TerminalSquare, Trash2, Usb, Video, Wifi, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, DeviceIdentity, EmptyState, Modal, Panel, StatusBadge, StatusDot, Tabs } from "../components/Ui";
 import { api } from "../lib/api";
 import { writeClipboardText } from "../lib/clipboard";
 import { chooseDirectory } from "../lib/dialog";
+import { isMacPlatform } from "../lib/format";
 import type { ActivityItem, AndroidScreenRecordingSession, AndroidScreenStream, Device, IosScreenCapability, MediaCaptureResult, ScreenFrame, ToastMessage, ToolHealth } from "../types";
 
 type ActiveRecording = AndroidScreenRecordingSession & { deviceName: string };
@@ -115,10 +116,12 @@ interface DevicesProps {
 }
 
 export default function Devices({ devices, activeDevice, loading, onRefresh, onSelect, onAction, onForgetRegisteredIos, tools, mediaDirectory, onMediaDirectoryChange, notify, record }: DevicesProps) {
-  const [filter, setFilter] = useState<"all" | "android" | "ios">("all");
+  const [filter, setFilter] = useState<"all" | "android" | "ios" | "harmony">("all");
   const [search, setSearch] = useState("");
   const [deviceManagerOpen, setDeviceManagerOpen] = useState(false);
   const [mediaBusy, setMediaBusy] = useState<"clipboard" | "screenshot">();
+  const [lastSavedMedia, setLastSavedMedia] = useState<{ path: string; kind: "screenshot" | "recording" }>();
+  const macPlatform = useMemo(isMacPlatform, []);
   const [recordingState, setRecordingState] = useState<RecordingRuntimeState>(() => recordingRuntimeState);
   const [recordingElapsed, setRecordingElapsed] = useState(0);
   const [screenFrame, setScreenFrame] = useState<ScreenFrame>();
@@ -383,6 +386,9 @@ export default function Devices({ devices, activeDevice, loading, onRefresh, onS
         ? `已复制 · ${result.width ?? "?"}×${result.height ?? "?"}`
         : result.savedPath ?? result.message;
       const title = copyToClipboard ? "截图已复制到剪贴板" : "截图已保存到电脑";
+      if (!copyToClipboard && result.savedPath) {
+        setLastSavedMedia({ path: result.savedPath, kind: "screenshot" });
+      }
       notify("success", title, detail);
       record(copyToClipboard ? "截图到剪贴板" : "截图保存到电脑", `${target.name} · ${result.savedPath ?? "系统剪贴板"}`);
       reportMediaWarnings(result.warnings, title);
@@ -417,6 +423,9 @@ export default function Devices({ devices, activeDevice, loading, onRefresh, onS
     const session = current.session;
     try {
       const result = await requestRecordingStop(session);
+      if (result.savedPath) {
+        setLastSavedMedia({ path: result.savedPath, kind: "recording" });
+      }
       notify("success", "录屏已停止并保存到电脑", result.savedPath ?? result.message);
       record("停止并保存设备录屏", `${session.deviceName} · ${result.savedPath ?? session.plannedSavedPath}`);
       reportMediaWarnings(result.warnings, "录屏已保存");
@@ -429,15 +438,25 @@ export default function Devices({ devices, activeDevice, loading, onRefresh, onS
 
   const screenStatus = !activeDevice
     ? { dot: "muted" as const, label: "等待设备" }
-    : androidScreenOffline
-      ? { dot: "muted" as const, label: "设备离线" }
-      : screenPreviewError || androidStreamError
-        ? { dot: "warning" as const, label: activeDevice.platform === "android" ? "采样画面" : "等待重试" }
-        : screenPreviewPaused
-          ? { dot: "muted" as const, label: "已暂停" }
-          : androidStream || screenFrame
-            ? { dot: "success" as const, label: activeDevice.platform === "android" ? browserStreamPreview ? "布局预览" : androidStream ? "scrcpy 实时" : "画面采样" : "iOS 屏幕" }
-            : { dot: "running" as const, label: "正在连接" };
+    : activeDevice.platform === "harmony"
+      ? { dot: activeDevice.state === "online" ? "success" as const : "muted" as const, label: activeDevice.state === "online" ? "HDC 已连接" : "设备离线" }
+      : androidScreenOffline
+        ? { dot: "muted" as const, label: "设备离线" }
+        : screenPreviewError || androidStreamError
+          ? { dot: "warning" as const, label: activeDevice.platform === "android" ? "采样画面" : "等待重试" }
+          : screenPreviewPaused
+            ? { dot: "muted" as const, label: "已暂停" }
+            : androidStream || screenFrame
+              ? { dot: "success" as const, label: activeDevice.platform === "android" ? browserStreamPreview ? "布局预览" : androidStream ? "scrcpy 实时" : "画面采样" : "iOS 屏幕" }
+              : { dot: "running" as const, label: "正在连接" };
+
+  const revealSavedPath = async (targetPath: string) => {
+    try {
+      await api.revealLocalPath(targetPath);
+    } catch (error) {
+      notify("error", "无法打开文件位置", error instanceof Error ? error.message : String(error));
+    }
+  };
 
   const copyDeviceFact = async (label: string, value: string) => {
     try {
@@ -454,7 +473,7 @@ export default function Devices({ devices, activeDevice, loading, onRefresh, onS
         <div className="screen-preview-shell">
           <div className="screen-preview-toolbar" title={androidStreamError || screenPreviewError || (activeDevice?.platform === "ios" ? iosScreenGuidance : contentIsLandscape ? "横屏内容已完整缩放到固定纵向手机窗口；需要更大画面时可使用键鼠控制窗口。" : undefined)}><span><StatusDot status={screenStatus.dot} />{screenStatus.label}</span><span>{contentIsLandscape ? "横屏内容 · 已适配" : previewDimensions ? `${previewDimensions.width}×${previewDimensions.height}` : "9:20"}</span></div>
           <div className={`screen-preview-canvas portrait ${!androidStream && screenFrame?.sizeBytes === 0 ? "preview-placeholder" : ""}`} style={{ aspectRatio: previewAspectRatio }}>
-            {!activeDevice ? <div className="screen-preview-empty"><MonitorSmartphone size={30} /><strong>连接设备后自动投屏</strong><small>从右侧选择连接方式，完成后自动返回工作台。</small></div> : browserStreamPreview ? <div className="screen-device-frame portrait"><div className="screen-browser-preview"><img src="/brand/mobius-mark.png" alt="" /><strong>纵向布局预览</strong><small>原生应用会在这里显示 scrcpy 实时画面</small></div></div> : androidStream ? <div className="screen-device-frame portrait"><img ref={liveStreamImageRef} className="screen-live-stream" src={androidStream.streamUrl} alt={`${activeDevice.name} 实时屏幕`} draggable={false} onLoad={handleAndroidStreamLoad} onError={handleAndroidStreamError} /></div> : screenFrame ? <div className="screen-device-frame portrait"><img src={screenFrame.imageDataUrl} alt={`${activeDevice.name} 当前屏幕`} draggable={false} /></div> : <div className="screen-preview-empty">{screenFrameBusy || iosCapabilityBusy || androidStreamBusy ? <LoaderCircle className="spin" size={26} /> : <MonitorSmartphone size={28} />}<strong>{screenPreviewError || androidStreamError ? activeDevice.platform === "android" ? "实时链路不可用，正在获取采样画面" : "暂时无法取得画面" : screenReady ? "正在连接屏幕…" : activeDevice.platform === "ios" ? "需要已配对的 iOS 屏幕链路" : "设备当前不在线"}</strong>{(screenPreviewError || androidStreamError) ? <small title={screenPreviewError || androidStreamError}>{screenPreviewError || androidStreamError}</small> : activeDevice.platform === "ios" && <small>{iosScreenGuidance}</small>}</div>}
+            {!activeDevice ? <div className="screen-preview-empty"><MonitorSmartphone size={30} /><strong>连接设备后自动投屏</strong><small>从右侧选择连接方式，完成后自动返回工作台。</small></div> : activeDevice.platform === "harmony" ? <div className="screen-preview-empty"><Smartphone size={30} /><strong>HarmonyOS · HDC 在线</strong><small>支持 HAP/HSP 安装、bm 应用清单、fport 端口转发、hilog 日志与 hdc shell。</small></div> : browserStreamPreview ? <div className="screen-device-frame portrait"><div className="screen-browser-preview"><img src="/brand/mobius-mark.png" alt="" /><strong>纵向布局预览</strong><small>原生应用会在这里显示 scrcpy 实时画面</small></div></div> : androidStream ? <div className="screen-device-frame portrait"><img ref={liveStreamImageRef} className="screen-live-stream" src={androidStream.streamUrl} alt={`${activeDevice.name} 实时屏幕`} draggable={false} onLoad={handleAndroidStreamLoad} onError={handleAndroidStreamError} /></div> : screenFrame ? <div className="screen-device-frame portrait"><img src={screenFrame.imageDataUrl} alt={`${activeDevice.name} 当前屏幕`} draggable={false} /></div> : <div className="screen-preview-empty">{screenFrameBusy || iosCapabilityBusy || androidStreamBusy ? <LoaderCircle className="spin" size={26} /> : <MonitorSmartphone size={28} />}<strong>{screenPreviewError || androidStreamError ? activeDevice.platform === "android" ? "实时链路不可用，正在获取采样画面" : "暂时无法取得画面" : screenReady ? "正在连接屏幕…" : activeDevice.platform === "ios" ? "需要已配对的 iOS 屏幕链路" : "设备当前不在线"}</strong>{(screenPreviewError || androidStreamError) ? <small title={screenPreviewError || androidStreamError}>{screenPreviewError || androidStreamError}</small> : activeDevice.platform === "ios" && <small>{iosScreenGuidance}</small>}</div>}
           </div>
           <div className="screen-preview-controls">{activeDevice ? <><Button variant="ghost" icon={screenPreviewPaused ? <Play size={14} /> : <Pause size={14} />} disabled={!screenReady} onClick={() => setScreenPreviewPaused((paused) => !paused)}>{screenPreviewPaused ? "继续" : "暂停"}</Button><Button variant="ghost" icon={<RefreshCw className={screenFrameBusy || iosCapabilityBusy || androidStreamBusy ? "spin" : ""} size={14} />} disabled={!screenReady || screenFrameBusy || androidStreamBusy} onClick={() => { setScreenPreviewPaused(false); setScreenPreviewError(undefined); setAndroidStreamError(undefined); setScreenRefreshKey((value) => value + 1); }}>{activeDevice.platform === "android" ? "重连" : "刷新"}</Button></> : <span>选择设备后自动显示</span>}</div>
         </div>
@@ -463,8 +482,8 @@ export default function Devices({ devices, activeDevice, loading, onRefresh, onS
           {activeDevice && <div className="workbench-facts">
             <button type="button" title={`点击复制设备标识：${activeDevice.id}`} onClick={() => void copyDeviceFact("设备标识", activeDevice.id)}><span>ID</span><code>{activeDevice.id}</code><Copy size={11} /></button>
             {activeDevice.architecture && <button type="button" title={`点击复制架构：${activeDevice.architecture}`} onClick={() => void copyDeviceFact("设备 ABI", activeDevice.architecture!)}><span>ABI</span><code>{activeDevice.architecture}</code><Copy size={11} /></button>}
-            <div><span>系统</span><strong>{activeDevice.platform === "android" ? "Android" : "iOS"} {activeDevice.osVersion}</strong></div>
-            <div><span>权限</span><StatusBadge tone={activeDevice.rooted || activeDevice.jailbroken ? "purple" : "neutral"}>{activeDevice.rooted ? "ROOT" : activeDevice.jailbroken ? "JAILBROKEN" : activeDevice.platform === "ios" ? "IOS" : "SHELL"}</StatusBadge></div>
+            <div><span>系统</span><strong>{activeDevice.platform === "android" ? "Android" : activeDevice.platform === "harmony" ? "HarmonyOS" : "iOS"} {activeDevice.osVersion}</strong></div>
+            <div><span>权限</span><StatusBadge tone={activeDevice.rooted || activeDevice.jailbroken || activeDevice.platform === "harmony" ? "purple" : "neutral"}>{activeDevice.rooted ? "ROOT" : activeDevice.jailbroken ? "JAILBROKEN" : activeDevice.platform === "harmony" ? "HDC" : activeDevice.platform === "ios" ? "IOS" : "SHELL"}</StatusBadge></div>
           </div>}
           {activeDevice || recordingRuntimeActive ? <div className={`screen-action-stack ${activeDevice?.platform ?? "android"}`}>
             {activeDevice?.platform === "android" && <button disabled={!androidReady || !scrcpyReady} onClick={() => onAction("scrcpy")}>
@@ -488,11 +507,19 @@ export default function Devices({ devices, activeDevice, loading, onRefresh, onS
               {recordingSession ? <StatusBadge tone="warning">REC {recordingTime(recordingElapsed)}</StatusBadge> : <ChevronRight />}
             </button>}
           </div> : <div className="screen-action-empty"><MonitorSmartphone size={26} /><strong>屏幕操作将在连接后启用</strong><span>Android 会自动启动内嵌 scrcpy；已配对 iOS 会显示屏幕采样。</span></div>}
+          {lastSavedMedia && <div className="saved-file-ribbon">
+            <span title={lastSavedMedia.path}><strong>{lastSavedMedia.kind === "screenshot" ? "最近截图" : "最近录屏"}</strong><code>{lastSavedMedia.path.split(/[\\/]/).pop()}</code></span>
+            <div className="saved-file-actions">
+              <Button variant="ghost" icon={<FolderOpen size={13} />} onClick={() => void revealSavedPath(lastSavedMedia.path)}>{macPlatform ? "访达中显示" : "定位文件"}</Button>
+              <button type="button" className="icon-button" title="复制完整路径" onClick={() => void copyDeviceFact("文件路径", lastSavedMedia.path)}><Copy size={12} /></button>
+              <button type="button" className="icon-button" title="关闭提示" onClick={() => setLastSavedMedia(undefined)}><X size={12} /></button>
+            </div>
+          </div>}
           <div className="workbench-jumps">
             <button type="button" onClick={() => onAction("apps")}><AppWindow size={13} /><span>包分析 / 安装</span></button>
-            <button type="button" onClick={() => onAction("network")}><Network size={13} /><span>抓包代理 / 隧道</span></button>
+            <button type="button" onClick={() => onAction("network")}><Network size={13} /><span>{activeDevice?.platform === "harmony" ? "hdc 端口转发" : "抓包代理 / 隧道"}</span></button>
             <button type="button" onClick={() => onAction("files")}><FolderSync size={13} /><span>远端文件</span></button>
-            <button type="button" onClick={() => onAction(activeDevice?.platform === "android" ? "console" : "debug")}><TerminalSquare size={13} /><span>{activeDevice?.platform === "android" ? "ADB Shell" : "Frida / 调试"}</span></button>
+            <button type="button" onClick={() => onAction(activeDevice?.platform === "android" ? "console" : "debug")}><TerminalSquare size={13} /><span>{activeDevice?.platform === "android" ? "ADB Shell" : activeDevice?.platform === "harmony" ? "hdc 调试 / hilog" : "Frida / 调试"}</span></button>
           </div>
           <div className="connection-dock">
             <div className="connection-dock-heading"><span><strong>连接设备</strong><small>选择后仍回到当前工作台</small></span><button type="button" onClick={() => setDeviceManagerOpen(true)}>{devices.length ? `管理 ${devices.length} 台` : "设备管理"}</button></div>
@@ -519,7 +546,7 @@ export default function Devices({ devices, activeDevice, loading, onRefresh, onS
 
       {deviceManagerOpen && <Modal title="设备管理" subtitle="选择当前设备，或管理已登记的 iOS SSH 端点" width={940} onClose={() => setDeviceManagerOpen(false)} footer={<><Button onClick={() => { setDeviceManagerOpen(false); onAction("scan"); }}>添加 / 连接设备</Button><Button variant="primary" onClick={() => setDeviceManagerOpen(false)}>完成</Button></>}>
         <div className="table-toolbar device-manager-toolbar">
-          <Tabs value={filter} onChange={setFilter} options={[{ id: "all", label: `全部 ${devices.length}` }, { id: "android", label: "Android" }, { id: "ios", label: "iOS" }]} />
+          <Tabs value={filter} onChange={setFilter} options={[{ id: "all", label: `全部 ${devices.length}` }, { id: "android", label: "Android" }, { id: "ios", label: "iOS" }, { id: "harmony", label: "HarmonyOS" }]} />
           <div className="search-input"><Search size={15} /><input aria-label="搜索设备" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索名称、序列号或 IP" /></div>
         </div>
         {filtered.length ? <div className="data-table device-table device-manager-table">
@@ -527,12 +554,12 @@ export default function Devices({ devices, activeDevice, loading, onRefresh, onS
           {filtered.map((device) => {
             const stateLabel = device.state === "online" ? "在线" : device.state === "connecting" ? "连接中" : device.state === "unauthorized" ? "待授权" : device.state === "registered" ? "已登记" : "离线";
             const stateDot = device.state === "online" ? "success" : device.state === "connecting" ? "running" : device.state === "unauthorized" || device.state === "registered" ? "warning" : "muted";
-            const accessLabel = device.state === "connecting" ? "连接中" : device.state === "unauthorized" ? "待授权" : device.state !== "online" && device.state !== "registered" ? "离线" : device.rooted ? "Root" : device.jailbroken ? "越狱" : device.platform === "ios" ? "SSH 待验证" : "Shell";
-            const accessTone = device.rooted || device.jailbroken ? "purple" : device.state === "connecting" ? "info" : device.state === "unauthorized" || device.state === "registered" ? "warning" : "neutral";
+            const accessLabel = device.state === "connecting" ? "连接中" : device.state === "unauthorized" ? "待授权" : device.state !== "online" && device.state !== "registered" ? "离线" : device.rooted ? "Root" : device.jailbroken ? "越狱" : device.platform === "harmony" ? "HDC" : device.platform === "ios" ? "SSH 待验证" : "Shell";
+            const accessTone = device.rooted || device.jailbroken || device.platform === "harmony" ? "purple" : device.state === "connecting" ? "info" : device.state === "unauthorized" || device.state === "registered" ? "warning" : "neutral";
             return <div className={`data-row device-data-row ${activeDevice?.id === device.id ? "selected" : ""} ${device.platform === "ios" && device.connectionSource === "manual" ? "has-management" : ""}`} key={device.id}>
               <button type="button" aria-current={activeDevice?.id === device.id ? "true" : undefined} className="device-row-select" onClick={() => { onSelect(device.id); setDeviceManagerOpen(false); }}>
                 <span className="device-table-name"><StatusDot status={stateDot} /><DeviceIdentity device={device} compact showTransport={false} statusLabel={stateLabel} /></span>
-                <span><strong>{device.platform === "android" ? "Android" : "iOS"} {device.osVersion}</strong><small>{device.model ?? device.product ?? "未知型号"} · {device.architecture ?? "架构待检测"}</small></span>
+                <span><strong>{device.platform === "android" ? "Android" : device.platform === "harmony" ? "HarmonyOS" : "iOS"} {device.osVersion}</strong><small>{device.model ?? device.product ?? "未知型号"} · {device.architecture ?? "架构待检测"}</small></span>
                 <span><strong className="inline-icon">{device.transport === "wifi" ? <Wifi size={14} /> : <Usb size={14} />}{device.connectionSource === "manual" ? "SSH 端点" : device.transport.toUpperCase()}</strong><small>{device.address ?? "本机直连"}</small></span>
                 <span className="device-permission-cell"><StatusBadge tone={accessTone}>{accessLabel}</StatusBadge></span>
               </button>

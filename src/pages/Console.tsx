@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, Circle, Code2, Copy, Download, Eraser, Filte
 import { FormEvent, KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { writeClipboardText } from "../lib/clipboard";
+import { commandKey } from "../lib/format";
 import type { Device } from "../types";
 import { Button, EmptyState, InlineNotice, Modal, Panel, StatusBadge, StatusDot } from "../components/Ui";
 
@@ -283,7 +284,7 @@ export default function ConsolePage({ activeDevice, initialCommand = "", notify,
     <div className="page console-page">
       <div className="page-heading">
         <div><span className="eyebrow">DEVICE-BOUND TERMINAL</span><h1>控制台</h1><p>仅在当前 Android 设备上执行 ADB Shell，支持只读管道过滤（如 `ps -A | grep ...`）免弹窗。</p></div>
-        <div className="heading-actions"><Button icon={<Download size={15} />} disabled={!entries.length} onClick={exportOutput}>导出</Button><Button icon={<Eraser size={15} />} onClick={() => setEntries([])} disabled={!entries.length}>清屏 (Ctrl+L)</Button></div>
+        <div className="heading-actions"><Button icon={<Download size={15} />} disabled={!entries.length} onClick={exportOutput}>导出</Button><Button icon={<Eraser size={15} />} onClick={() => setEntries([])} disabled={!entries.length}>清屏 ({commandKey()}L)</Button></div>
       </div>
 
       <div className="terminal-window">
@@ -297,7 +298,7 @@ export default function ConsolePage({ activeDevice, initialCommand = "", notify,
             </div>
             <button type="button" className={`icon-button ${showHistory ? "active-icon" : ""}`} title="历史命令" disabled={!history.length} onClick={() => setShowHistory((v) => !v)}><History size={14} /></button>
             <button type="button" className="icon-button" title="复制全部输出" aria-label="复制全部控制台输出" disabled={!entries.length} onClick={() => void copyAll()}><Copy size={14} /></button>
-            <button type="button" className="icon-button" title="清屏 (Ctrl+L)" disabled={!entries.length} onClick={() => setEntries([])}><Eraser size={14} /></button>
+            <button type="button" className="icon-button" title={`清屏 (${commandKey()}L)`} disabled={!entries.length} onClick={() => setEntries([])}><Eraser size={14} /></button>
           </div>
         </header>
         <div className="terminal-context">
@@ -359,7 +360,7 @@ export default function ConsolePage({ activeDevice, initialCommand = "", notify,
 
         <form className="terminal-input" onSubmit={execute}>
           <span className="terminal-prompt">{activeDevice.rooted ? "#" : "$"}</span>
-          <input ref={inputRef} value={command} onChange={(e) => setCommand(e.target.value)} onKeyDown={handleInputKey} placeholder="输入设备 Shell 命令，如 ps -A | grep target（↑↓ 翻历史，Ctrl+L 清屏）" autoCapitalize="off" autoCorrect="off" spellCheck={false} disabled={running} />
+          <input ref={inputRef} value={command} onChange={(e) => setCommand(e.target.value)} onKeyDown={handleInputKey} placeholder={`输入设备 Shell 命令，如 ps -A | grep target（↑↓ 翻历史，${commandKey()}L 清屏）`} autoCapitalize="off" autoCorrect="off" spellCheck={false} disabled={running} />
           <Button type="submit" variant="primary" icon={<Play size={14} fill="currentColor" />} disabled={!command.trim() || running}>{running ? "运行中" : "执行"}</Button>
         </form>
       </div>

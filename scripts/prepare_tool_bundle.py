@@ -1578,25 +1578,36 @@ def run(
     env: dict[str, str] | None = None,
     *,
     print_output: bool = True,
+    attempts: int = 1,
 ) -> str:
     shown = " ".join(command)
-    print(f"+ ({cwd}) {shown}")
-    result = subprocess.run(
-        command,
-        cwd=cwd,
-        env=env,
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if result.stdout and print_output:
-        print(result.stdout.rstrip())
-    if result.returncode != 0:
-        raise BundleError(f"Command failed with exit code {result.returncode}: {shown}")
-    return result.stdout
+    last_returncode = 1
+    for attempt in range(1, max(1, attempts) + 1):
+        prefix = f"+ ({cwd}) " if attempt == 1 else f"+ ({cwd}) [retry {attempt}/{attempts}] "
+        print(f"{prefix}{shown}")
+        result = subprocess.run(
+            command,
+            cwd=cwd,
+            env=env,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if result.stdout and print_output:
+            print(result.stdout.rstrip())
+        if result.returncode == 0:
+            return result.stdout
+        last_returncode = result.returncode
+        if attempt < attempts:
+            delay = attempt * 5
+            print(
+                f"Transient command failure (exit {result.returncode}), retrying in {delay}s: {shown}"
+            )
+            time.sleep(delay)
+    raise BundleError(f"Command failed with exit code {last_returncode}: {shown}")
 
 
 def decode_concatenated_json(value: str) -> list[dict[str, Any]]:
@@ -1751,7 +1762,7 @@ def stage_go_ios(
         raise BundleError(
             f"go-ios requires {expected_go_version}; active Go is {actual}"
         )
-    run(["go", "mod", "download"], source, environment)
+    run(["go", "mod", "download"], source, environment, attempts=DOWNLOAD_ATTEMPTS)
     modules = run(
         ["go", "list", "-m", "-json", "all"],
         source,
@@ -1876,7 +1887,7 @@ def stage_mobius_ssh(
     if len(go_version) < 3 or go_version[2] != expected_go_version:
         actual = go_version[2] if len(go_version) >= 3 else "unknown"
         raise BundleError(f"mobius-ssh requires {expected_go_version}; active Go is {actual}")
-    run(["go", "mod", "download"], source, environment)
+    run(["go", "mod", "download"], source, environment, attempts=DOWNLOAD_ATTEMPTS)
     run(["go", "test", "./..."], source, environment)
     modules_output = run(
         ["go", "list", "-m", "-json", "all"],

@@ -1,8 +1,9 @@
-import { Activity, CheckCircle2, ChevronRight, CircleStop, Clipboard, Code2, Cpu, FileUp, Globe, KeyRound, Layers, Link2, LoaderCircle, Play, Power, RefreshCw, RotateCcw, ScrollText, Search, ShieldCheck, Smartphone, TerminalSquare, Trash2, Wrench, X } from "lucide-react";
+import { Activity, CheckCircle2, ChevronRight, CircleStop, Clipboard, Code2, Cpu, Crosshair, Eraser, FileUp, Globe, KeyRound, Layers, Link2, LoaderCircle, Pause, Play, Power, RefreshCw, RotateCcw, ScrollText, Search, ShieldCheck, Smartphone, TerminalSquare, Trash2, Wrench, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { writeClipboardText } from "../lib/clipboard";
 import { chooseBinaryFile } from "../lib/dialog";
+import { BUILTIN_FRIDA_SCRIPTS } from "../lib/fridaScripts";
 import { Button, EmptyState, InlineNotice, Modal, Panel, StatusBadge, StatusDot, Tabs } from "../components/Ui";
 import type { ActivityItem, Device, FridaServerResult, IosDeviceAction, IosDeviceActionConfirmation, IosDiagnosticKind, IosDiagnosticToolStatus, IosFridaServerResult, IosHostDiagnosticKind, IosSshSession, ToastMessage } from "../types";
 import ConsolePage from "./Console";
@@ -39,6 +40,13 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
   const [androidFridaBusy, setAndroidFridaBusy] = useState(false);
   const [resultFilter, setResultFilter] = useState("");
   const [systemResult, setSystemResult] = useState<{ label: string; command: string; output: string; error?: string; duration?: number; at: string; running?: boolean; source?: string; tools?: IosDiagnosticToolStatus[]; warnings?: string[] }>();
+  const [logcatActive, setLogcatActive] = useState(false);
+  const [logcatLevel, setLogcatLevel] = useState<"V" | "D" | "I" | "W" | "E">("I");
+  const [logcatPkg, setLogcatPkg] = useState("");
+  const [logcatLines, setLogcatLines] = useState<number>(500);
+  const [logcatAutoPoll, setLogcatAutoPoll] = useState(false);
+  const [logcatFgBusy, setLogcatFgBusy] = useState(false);
+  const [logcatClearing, setLogcatClearing] = useState(false);
   const systemRequest = useRef(0);
   const androidReady = activeDevice?.platform === "android" && activeDevice.state === "online";
   const rootedAndroid = androidReady && !!activeDevice?.rooted;
@@ -65,6 +73,8 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
     systemRequest.current += 1;
     setSystemResult(undefined);
     setResultFilter("");
+    setLogcatActive(false);
+    setLogcatAutoPoll(false);
     setSystemBusy(undefined);
     setRebootConfirm(false);
     setIosActionConfirm(undefined);
@@ -83,8 +93,105 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
     return () => window.clearTimeout(timer);
   }, [iosActionConfirm]);
 
+  const runLogcatSnapshot = async (options?: { level?: "V" | "D" | "I" | "W" | "E"; pkg?: string; lines?: number; silent?: boolean }) => {
+    if (!androidReady || !activeDevice) return;
+    if (!options?.silent && systemBusy) return;
+    const target = activeDevice;
+    const level = options?.level ?? logcatLevel;
+    const pkg = (options?.pkg ?? logcatPkg).trim();
+    const lines = options?.lines ?? logcatLines;
+    const request = ++systemRequest.current;
+    const started = performance.now();
+    setLogcatActive(true);
+    if (!options?.silent) {
+      setSystemBusy("logcat");
+      setSystemResult({
+        label: `Logcat (${level}+ · ${lines}行)`,
+        command: `logcat -d -v time -t ${lines}${pkg ? ` --pid(${pkg})` : ""}${level !== "V" ? ` *:${level}` : ""}`,
+        output: "",
+        at: new Date().toLocaleTimeString("zh-CN"),
+        running: true,
+      });
+    }
+    try {
+      const snap = await api.captureAndroidLogcat(target.id, { minLevel: level, packageName: pkg || undefined, maxLines: lines });
+      const duration = Math.round(performance.now() - started);
+      if (systemRequest.current !== request) return;
+      const sourceText = snap.pid
+        ? `ADB Logcat · PID ${snap.pid} (${snap.packageName}) · ${snap.lineCount} 行`
+        : `ADB Logcat · 级别 ${snap.level}+ · ${snap.lineCount} 行`;
+      setSystemResult({
+        label: `Logcat (${snap.level}+ · ${snap.lineCount}行)`,
+        command: `logcat -d -v time -t ${lines}${snap.pid ? ` --pid=${snap.pid}` : ""}${snap.level !== "V" ? ` *:${snap.level}` : ""}`,
+        output: snap.output,
+        duration,
+        at: new Date().toLocaleTimeString("zh-CN"),
+        source: sourceText,
+        warnings: snap.warnings,
+      });
+      if (!options?.silent) {
+        record("抓取 Android Logcat", `${target.name} · ${snap.level}+ · ${snap.lineCount} 行`);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (systemRequest.current !== request) return;
+      setSystemResult({
+        label: "Logcat 实时日志",
+        command: `logcat -d -v time -t ${lines}`,
+        output: "",
+        error: message,
+        duration: Math.round(performance.now() - started),
+        at: new Date().toLocaleTimeString("zh-CN"),
+      });
+      if (!options?.silent) notify("error", "Logcat 抓取失败", message);
+    } finally {
+      if (!options?.silent && systemRequest.current === request) setSystemBusy(undefined);
+    }
+  };
+
+  const lockLogcatForegroundPkg = async () => {
+    if (!androidReady || !activeDevice || logcatFgBusy) return;
+    setLogcatFgBusy(true);
+    try {
+      const info = await api.androidForegroundPackage(activeDevice.id);
+      setLogcatPkg(info.packageName);
+      notify("success", "已锁定前台应用", info.packageName);
+      await runLogcatSnapshot({ pkg: info.packageName });
+    } catch (error) {
+      notify("warning", "读取前台应用失败", error instanceof Error ? error.message : String(error));
+    } finally {
+      setLogcatFgBusy(false);
+    }
+  };
+
+  const clearDeviceLogcatBuffer = async () => {
+    if (!androidReady || !activeDevice || logcatClearing) return;
+    setLogcatClearing(true);
+    try {
+      const res = await api.clearAndroidLogcat(activeDevice.id);
+      if (!res.success) throw new Error(res.message);
+      notify("success", "设备 Logcat 缓冲已清空", "重新触发应用操作后点击刷新或开启自动轮询。");
+      await runLogcatSnapshot();
+    } catch (error) {
+      notify("error", "清空 Logcat 失败", error instanceof Error ? error.message : String(error));
+    } finally {
+      setLogcatClearing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!logcatAutoPoll || !logcatActive || !androidReady || visibleView !== "system") return;
+    const timer = window.setInterval(() => {
+      if (document.hidden || systemBusy) return;
+      void runLogcatSnapshot({ silent: true });
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [androidReady, logcatActive, logcatAutoPoll, logcatLevel, logcatLines, logcatPkg, systemBusy, visibleView]);
+
   const runSystemAction = async (id: "properties" | "processes" | "top-activity" | "network-proxy" | "security-env" | "logcat" | "reboot", label: string, command: string) => {
     if (!androidReady || !activeDevice || systemBusy) return;
+    setLogcatActive(false);
+    setLogcatAutoPoll(false);
     const target = activeDevice;
     const request = ++systemRequest.current;
     const started = performance.now();
@@ -266,6 +373,8 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
     systemRequest.current += 1;
     setSystemResult(undefined);
     setResultFilter("");
+    setLogcatActive(false);
+    setLogcatAutoPoll(false);
     setSystemBusy(undefined);
   };
 
@@ -329,7 +438,7 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
             <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("top-activity", "前台 Activity", "dumpsys activity top")}><span className="quick-icon quick-orange">{systemBusy === "top-activity" ? <LoaderCircle className="spin" size={19} /> : <Layers size={19} />}</span><span><strong>前台 Activity</strong><small>定位当前顶层页面、Task 与目标包名</small></span><ChevronRight size={15} /></button>
             <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("network-proxy", "代理与网络", "echo === HTTP_PROXY ===; settings get global http_proxy; echo === IPv4 ===; ip -o -4 addr show; echo === ROUTE ===; ip route")}><span className="quick-icon quick-purple">{systemBusy === "network-proxy" ? <LoaderCircle className="spin" size={19} /> : <Globe size={19} />}</span><span><strong>代理与网络</strong><small>全局 http_proxy、网卡 IPv4 与路由表</small></span><ChevronRight size={15} /></button>
             <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("security-env", "安全与证书环境", "echo === ID ===; id; echo === SELINUX ===; getenforce; echo === BUILD ===; getprop ro.debuggable; getprop ro.build.type; getprop ro.build.tags; echo === SYSTEM_CA_COUNT ===; ls /system/etc/security/cacerts 2>/dev/null | wc -l; echo === USER_CA ===; ls /data/misc/user/0/cacerts-added 2>/dev/null || true")}><span className="quick-icon quick-green">{systemBusy === "security-env" ? <LoaderCircle className="spin" size={19} /> : <ShieldCheck size={19} />}</span><span><strong>安全与证书环境</strong><small>UID、SELinux、debuggable 与系统/用户 CA</small></span><ChevronRight size={15} /></button>
-            <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("logcat", "Logcat 日志快照 (500行)", "logcat -d -v time -t 500")}><span className="quick-icon quick-orange">{systemBusy === "logcat" ? <LoaderCircle className="spin" size={19} /> : <ScrollText size={19} />}</span><span><strong>Logcat 日志快照</strong><small>抓取最近 500 行带时间戳日志，右侧按级别/关键字过滤</small></span><ChevronRight size={15} /></button>
+            <button disabled={!androidReady || !!systemBusy} onClick={() => void runLogcatSnapshot()}><span className="quick-icon quick-orange">{systemBusy === "logcat" ? <LoaderCircle className="spin" size={19} /> : <ScrollText size={19} />}</span><span><strong>Logcat 实时日志</strong><small>按级别 / 前台应用 PID 过滤、清空缓冲与自动轮询</small></span><ChevronRight size={15} /></button>
             <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("properties", "系统属性", "getprop")}><span className="quick-icon quick-green">{systemBusy === "properties" ? <LoaderCircle className="spin" size={19} /> : <Cpu size={19} />}</span><span><strong>系统属性</strong><small>完整 getprop 键值对，可右侧按关键字过滤</small></span><ChevronRight size={15} /></button>
             <button disabled={!androidReady || !!systemBusy} onClick={() => void runSystemAction("processes", "进程列表", "ps -A")}><span className="quick-icon quick-blue">{systemBusy === "processes" ? <LoaderCircle className="spin" size={19} /> : <Activity size={19} />}</span><span><strong>进程列表</strong><small>获取当前进程快照，支持按包名/PID 过滤</small></span><ChevronRight size={15} /></button>
             <button disabled={!androidReady || !!systemBusy} onClick={() => setRebootConfirm(true)}><span className="quick-icon quick-rose">{systemBusy === "reboot" ? <LoaderCircle className="spin" size={19} /> : <RotateCcw size={19} />}</span><span><strong>重启设备</strong><small>确认目标后直接发送重启命令</small></span><ChevronRight size={15} /></button>
@@ -355,13 +464,36 @@ export default function DebugPage({ activeDevice, initialView = "instrumentation
         {!systemResult ? <EmptyState icon={<TerminalSquare size={27} />} title="选择左侧操作" detail={activeDevice.platform === "ios" ? iosToolSource === "host" ? "主机侧固定工具不依赖 SSH，输出会在这里就地显示。" : "越狱 SSH 固定诊断会立即执行并就地显示。" : "确定性的只读命令会立即执行，结果直接显示在这里，不再跳转 Shell。"} /> : <div className="system-result">
           <header><div><StatusDot status={systemResult.running ? "running" : systemResult.error ? "error" : "success"} /><strong>{systemResult.label}</strong><code>{systemResult.command}</code></div><span>{systemResult.running ? "执行中…" : `${systemResult.at}${systemResult.duration !== undefined ? ` · ${systemResult.duration} ms` : ""}`}</span></header>
           {systemResult.running ? <div className="system-result-loading"><LoaderCircle className="spin" size={18} />正在读取设备数据…</div> : <div className="system-result-body">
-            {systemResult.source && <div className="system-result-source"><StatusDot status="info" />{systemResult.source}</div>}
+            {logcatActive && activeDevice.platform === "android" && <div className="logcat-toolbar">
+              <div className="logcat-levels" role="group" aria-label="日志级别">
+                {(["V", "D", "I", "W", "E"] as const).map((lv) => (
+                  <button key={lv} type="button" className={`lv-${lv.toLowerCase()} ${logcatLevel === lv ? "active" : ""}`} onClick={() => { setLogcatLevel(lv); void runLogcatSnapshot({ level: lv }); }}>{lv}</button>
+                ))}
+              </div>
+              <form className="logcat-pkg-form" onSubmit={(e) => { e.preventDefault(); void runLogcatSnapshot(); }}>
+                <input value={logcatPkg} onChange={(e) => setLogcatPkg(e.target.value)} placeholder="按包名 PID 过滤（留空查看全局）" spellCheck={false} />
+                <button type="button" className="icon-button" title="锁定当前前台应用包名" disabled={logcatFgBusy} onClick={() => void lockLogcatForegroundPkg()}>{logcatFgBusy ? <LoaderCircle className="spin" size={12} /> : <Crosshair size={12} />}</button>
+                {logcatPkg && <button type="button" className="icon-button" title="清除包名过滤" onClick={() => { setLogcatPkg(""); void runLogcatSnapshot({ pkg: "" }); }}><X size={12} /></button>}
+              </form>
+              <select className="logcat-lines-select" value={logcatLines} onChange={(e) => { const n = Number(e.target.value); setLogcatLines(n); void runLogcatSnapshot({ lines: n }); }} aria-label="采集行数">
+                <option value={200}>200 行</option>
+                <option value={500}>500 行</option>
+                <option value={1000}>1000 行</option>
+              </select>
+              <Button variant={logcatAutoPoll ? "primary" : "ghost"} icon={logcatAutoPoll ? <Pause size={12} /> : <Play size={12} />} onClick={() => setLogcatAutoPoll((v) => !v)}>{logcatAutoPoll ? "轮询中" : "自动轮询"}</Button>
+              <Button variant="ghost" icon={<RefreshCw className={systemBusy === "logcat" ? "spin" : ""} size={12} />} disabled={!!systemBusy} onClick={() => void runLogcatSnapshot()}>抓取</Button>
+              <Button variant="ghost" icon={<Eraser size={12} />} disabled={logcatClearing || !!systemBusy} onClick={() => void clearDeviceLogcatBuffer()}>清缓冲</Button>
+            </div>}
+            {systemResult.source && <div className="system-result-source"><StatusDot status={logcatAutoPoll ? "running" : "info"} />{systemResult.source}</div>}
             {!systemResult.tools?.length && systemResult.output && <div className="result-filter-bar">
               <Search size={13} />
               <input value={resultFilter} onChange={(event) => setResultFilter(event.target.value)} placeholder="按关键字过滤输出行（包名、PID、端口、证书、属性名）" spellCheck={false} />
               {trimmedResultFilter && <><span>命中 {filteredOutputLines.length} / {outputLines.length} 行</span><button type="button" className="icon-button" title="清空过滤" onClick={() => setResultFilter("")}><X size={12} /></button></>}
             </div>}
-            {systemResult.tools?.length ? <div className="ios-tool-status-grid">{systemResult.tools.map((tool) => <div key={tool.id} className={tool.available ? "tool-available" : "tool-missing"}><StatusDot status={tool.running === true ? "running" : tool.available ? "success" : "muted"} /><span><strong>{tool.name}</strong><small>{tool.path ?? "未检测到"}</small>{tool.version && <code>{tool.version}</code>}{tool.running !== undefined && <em>{tool.running ? "服务正在运行" : "已安装，当前未运行"}</em>}</span><StatusBadge tone={tool.running === true ? "purple" : tool.available ? "success" : "neutral"}>{tool.running === true ? "运行中" : tool.available ? "可用" : "缺失"}</StatusBadge></div>)}</div> : <pre>{displayedOutput || (trimmedResultFilter ? `没有包含 “${resultFilter.trim()}” 的输出行。` : "操作已完成，没有返回文本。")}</pre>}
+            {systemResult.tools?.length ? <div className="ios-tool-status-grid">{systemResult.tools.map((tool) => <div key={tool.id} className={tool.available ? "tool-available" : "tool-missing"}><StatusDot status={tool.running === true ? "running" : tool.available ? "success" : "muted"} /><span><strong>{tool.name}</strong><small>{tool.path ?? "未检测到"}</small>{tool.version && <code>{tool.version}</code>}{tool.running !== undefined && <em>{tool.running ? "服务正在运行" : "已安装，当前未运行"}</em>}</span><StatusBadge tone={tool.running === true ? "purple" : tool.available ? "success" : "neutral"}>{tool.running === true ? "运行中" : tool.available ? "可用" : "缺失"}</StatusBadge></div>)}</div> : logcatActive && displayedOutput ? <div className="logcat-output">{filteredOutputLines.map((line, index) => {
+              const cls = /\s[EF]\//.test(line) ? "log-e" : /\sW\//.test(line) ? "log-w" : /\sI\//.test(line) ? "log-i" : "";
+              return <div key={index} className={`logcat-line ${cls}`}>{line || " "}</div>;
+            })}</div> : <pre>{displayedOutput || (trimmedResultFilter ? `没有包含 “${resultFilter.trim()}” 的输出行。` : "操作已完成，没有返回文本。")}</pre>}
             {systemResult.warnings?.map((warning) => <div key={warning} className="system-result-warning">{warning}</div>)}
             {systemResult.error && <pre className="system-result-error">{systemResult.error}</pre>}
           </div>}
@@ -414,6 +546,8 @@ function IosFridaWorkspace({ device, session, result, onResultChange, onOpenFile
   const [devicePort, setDevicePort] = useState("27042");
   const [hostPort, setHostPort] = useState("");
   const [busy, setBusy] = useState<"choose" | "start" | "stop">();
+  const [iosScriptPath, setIosScriptPath] = useState("");
+  const iosScripts = BUILTIN_FRIDA_SCRIPTS.filter((s) => s.platform === "ios");
   const currentResult = result?.sessionId === session?.sessionId ? result : undefined;
   const verifiedRootSession = !!session?.connected && !!session.jailbreakConfirmed && session.remoteUid === 0;
   const selectedVersion = profile === "custom" ? customVersion.trim() || "自定义" : profile;
@@ -533,6 +667,27 @@ function IosFridaWorkspace({ device, session, result, onResultChange, onOpenFile
       </div> : <EmptyState icon={<KeyRound size={27} />} title={verifiedRootSession ? "尚未由 Mobius 启动" : "等待 Root SSH 会话"} detail={verifiedRootSession ? "选择一个 Server 文件后即可上传、启动并获得本机连接地址。" : "Mobius 只接受已验证的 Root SSH 会话；SSH 密码仅驻留当前运行内存。"} />}
       <div className="debug-policy"><Code2 size={17} /><div><strong>中性远端名称</strong><p>远端生成的完整路径不含工具关键字，界面仍显示真实路径、PID 和端口。</p></div></div>
       <div className="debug-policy"><KeyRound size={17} /><div><strong>精确归属与自动清理</strong><p>停止前核对精确路径；关闭 SSH 会话或应用时，只清理 Mobius 在此会话创建的资源。</p></div></div>
+    </Panel>
+    <Panel className="span-12" title={<><Code2 size={16} /> 内置 iOS Frida 离线脚本（SSL Pinning & 越狱检测绕过）</>} action={iosScriptPath && <StatusBadge tone="success">已落盘</StatusBadge>}>
+      <div className="frida-arsenal-grid">
+        {iosScripts.map((item) => (
+          <div className="frida-arsenal-card" key={item.id}>
+            <div className="frida-arsenal-head">
+              <div><strong>{item.name}</strong><StatusBadge tone="purple">{item.category}</StatusBadge></div>
+              <div className="frida-arsenal-actions">
+                <Button variant="ghost" icon={<Clipboard size={12} />} onClick={() => void copyIosFridaText(item.name, item.code)}>复制源码</Button>
+                <Button variant="primary" icon={<Code2 size={12} />} onClick={() => void api.saveFridaScript(item.fileName, item.code).then((saved) => {
+                  setIosScriptPath(saved.path);
+                  const ep = `${currentResult?.listenAddress ?? "127.0.0.1"}:${currentResult?.hostPort ?? 27042}`;
+                  void copyIosFridaText("iOS Frida 注入命令", `frida -H ${ep} -f <bundle-id> -l "${saved.path}"`);
+                }).catch((error) => notify("error", "写入脚本失败", error instanceof Error ? error.message : String(error)))}>落盘并复制命令</Button>
+              </div>
+            </div>
+            <p>{item.summary}</p>
+            {iosScriptPath && <small style={{ color: "var(--text-3)" }}>本地路径：<code>{iosScriptPath}</code></small>}
+          </div>
+        ))}
+      </div>
     </Panel>
   </div>;
 }

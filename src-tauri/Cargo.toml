@@ -1,6 +1,6 @@
 [package]
 name = "mobius-device-lab"
-version = "0.5.0"
+version = "0.6.0"
 description = "A cross-platform mobile device operations workbench"
 authors = ["Mobius Device Lab"]
 edition = "2021"
@@ -19,6 +19,7 @@ getrandom = "0.2"
 if-addrs = "0.13.4"
 md-5 = "0.10"
 plist = "1"
+rusqlite = { version = "0.31", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

@@ -1,6 +1,7 @@
 mod android_apps;
 mod android_audit;
 mod binary_security;
+mod builtin_proxy;
 mod ca_helper;
 mod devices;
 mod files;
@@ -16,15 +17,18 @@ mod ios_ports;
 mod ios_ssh;
 mod media;
 mod network;
+mod package_explorer;
 mod package_signature;
 mod packages;
 mod ports;
 mod scrcpy;
+mod sqlite_inspector;
 mod static_scanner;
 mod tools;
 
 pub use android_apps::*;
 pub use android_audit::*;
+pub use builtin_proxy::*;
 pub use ca_helper::*;
 pub use devices::*;
 pub use files::*;
@@ -38,9 +42,11 @@ pub use ios_ports::*;
 pub use ios_ssh::*;
 pub use media::*;
 pub use network::*;
+pub use package_explorer::*;
 pub use packages::*;
 pub use ports::*;
 pub use scrcpy::*;
+pub use sqlite_inspector::*;
 pub use tools::*;
 
 use crate::{

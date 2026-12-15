@@ -22,6 +22,87 @@ const PROXY_SETTLE_ATTEMPTS: usize = 10;
 const PROXY_SETTLE_DELAY: Duration = Duration::from_millis(120);
 
 #[tauri::command]
+pub async fn reveal_local_path(path: String) -> ApiResult<OperationResult> {
+    blocking_api(move || {
+        let requested = validation::local_absolute_path(&path)?;
+        let canonical = requested.canonicalize().map_err(|error| {
+            ApiError::new(
+                "invalid_local_path",
+                format!("Unable to resolve local path: {error}"),
+            )
+        })?;
+        let display_path = strip_windows_verbatim_prefix(&canonical);
+        let is_dir = canonical.is_dir();
+
+        #[cfg(windows)]
+        {
+            let mut command = std::process::Command::new("explorer.exe");
+            if is_dir {
+                command.arg(&display_path);
+            } else {
+                command.arg(format!("/select,{display_path}"));
+            }
+            command.spawn().map_err(|error| {
+                ApiError::new(
+                    "reveal_failed",
+                    format!("Unable to open Windows Explorer: {error}"),
+                )
+            })?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut command = std::process::Command::new("open");
+            if !is_dir {
+                command.arg("-R");
+            }
+            command.arg(&display_path);
+            command.spawn().map_err(|error| {
+                ApiError::new("reveal_failed", format!("Unable to open Finder: {error}"))
+            })?;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let target = if is_dir {
+                canonical.as_path()
+            } else {
+                canonical.parent().unwrap_or(canonical.as_path())
+            };
+            std::process::Command::new("xdg-open")
+                .arg(target)
+                .spawn()
+                .map_err(|error| {
+                    ApiError::new(
+                        "reveal_failed",
+                        format!("Unable to open file manager: {error}"),
+                    )
+                })?;
+        }
+
+        Ok(OperationResult {
+            success: true,
+            message: format!("已在系统文件管理器中定位：{display_path}"),
+            stdout: Some(display_path),
+            stderr: None,
+            pid: None,
+            exit_code: Some(0),
+            timed_out: false,
+        })
+    })
+    .await
+}
+
+fn strip_windows_verbatim_prefix(path: &Path) -> String {
+    let raw = path.to_string_lossy().into_owned();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        let bytes = stripped.as_bytes();
+        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return stripped.to_string();
+        }
+    }
+    raw
+}
+
+#[tauri::command]
 pub async fn list_remote_files(serial: String, path: String) -> ApiResult<Vec<RemoteFileEntry>> {
     blocking_api(move || list_remote_directory(&serial, &path)).await
 }
@@ -769,6 +850,20 @@ mod tests {
                 .expect_err("exclusion list must be preserved")
                 .code,
             "proxy_restore_unsupported"
+        );
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefix_safely() {
+        assert_eq!(
+            super::strip_windows_verbatim_prefix(std::path::Path::new(
+                r"\\?\C:\Users\demo\capture.png"
+            )),
+            r"C:\Users\demo\capture.png"
+        );
+        assert_eq!(
+            super::strip_windows_verbatim_prefix(std::path::Path::new("/Users/demo/capture.png")),
+            "/Users/demo/capture.png"
         );
     }
 }

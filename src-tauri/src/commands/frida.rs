@@ -2,7 +2,7 @@ use super::{blocking_api, files::run_adb_shell, ports};
 use crate::{
     models::{
         AndroidFridaEnvironment, ApiError, ApiResult, FridaPortMapping, FridaServerResult,
-        MobilePlatform, PortDirection, StartFridaRequest, UploadFridaRequest,
+        MobilePlatform, PortDirection, SavedFridaScript, StartFridaRequest, UploadFridaRequest,
     },
     runner::{run_checked, run_process, ProcessOutput},
     state::{AppState, ManagedFridaProcess},
@@ -920,6 +920,51 @@ fn join_output(left: String, right: String) -> String {
         .filter(|value| !value.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[tauri::command]
+pub async fn save_frida_script(name: String, content: String) -> ApiResult<SavedFridaScript> {
+    blocking_api(move || {
+        let stem: String = name
+            .trim()
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+            .take(64)
+            .collect();
+        if stem.is_empty() {
+            return Err(ApiError::new(
+                "invalid_script_name",
+                "脚本文件名只允许 ASCII 字母、数字、- 和 _",
+            ));
+        }
+        if content.len() > 256 * 1024 {
+            return Err(ApiError::new(
+                "script_too_large",
+                "Frida 脚本大小不能超过 256 KiB",
+            ));
+        }
+        let dir = std::env::temp_dir().join("mobius-frida-scripts");
+        std::fs::create_dir_all(&dir).map_err(|error| {
+            ApiError::new(
+                "script_dir_failed",
+                format!("无法创建脚本输出目录：{error}"),
+            )
+        })?;
+        let file_name = format!("{stem}.js");
+        let target = dir.join(&file_name);
+        std::fs::write(&target, content.as_bytes()).map_err(|error| {
+            ApiError::new(
+                "script_write_failed",
+                format!("无法写入 Frida 脚本：{error}"),
+            )
+        })?;
+        Ok(SavedFridaScript {
+            name: file_name,
+            path: target.to_string_lossy().into_owned(),
+            size_bytes: content.len() as u64,
+        })
+    })
+    .await
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-import { Activity, AppWindow, Camera, Cable, ChevronDown, CircleStop, Command, FolderSync, HelpCircle, KeyRound, LoaderCircle, Menu, Minus, MonitorSmartphone, Network, PanelLeftClose, Play, RefreshCw, Search, Settings as SettingsIcon, Smartphone, Sparkles, Square, TerminalSquare, Trash2, Wifi, Wrench, X } from "lucide-react";
+import { Activity, AppWindow, Camera, Cable, ChevronDown, CircleStop, Command, Copy, FolderSync, GitCompareArrows, HelpCircle, KeyRound, LoaderCircle, Menu, Minus, MonitorSmartphone, Network, PanelLeftClose, Play, RefreshCw, ScrollText, Search, Settings as SettingsIcon, ShieldAlert, Smartphone, Sparkles, Square, TerminalSquare, Trash2, Wifi, Wrench, X } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import packageMetadata from "../package.json";
@@ -17,6 +17,7 @@ const AppsPage = lazy(() => import("./pages/Apps"));
 const DebugPage = lazy(() => import("./pages/Debug"));
 const DeviceConnect = lazy(() => import("./pages/DeviceConnect"));
 const SettingsPage = lazy(() => import("./pages/Settings"));
+const SecurityToolboxModal = lazy(() => import("./components/SecurityToolboxModal"));
 
 const navigation: Array<{ id: PageKey; label: string; icon: typeof MonitorSmartphone; shortcut: string }> = [
   { id: "devices", label: "工作台", icon: MonitorSmartphone, shortcut: "1" },
@@ -101,9 +102,15 @@ function configuredToolchain(settings: AppSettings): ToolchainConfiguration {
 
 type ActionModal = "scrcpy" | "frida" | "proxy" | null;
 type NetworkIntent = "mapping" | "proxy";
-type AppsIntent = "package" | "installed";
+type AppsIntent = "package" | "installed" | "diff";
 type DeviceIntent = "list" | "pair" | "manual" | "legacy" | "ios";
-type UtilityModal = "activity" | "help" | null;
+type UtilityModal = "activity" | "help" | "toolbox" | null;
+
+function platformLabel(platform: Device["platform"]) {
+  if (platform === "android") return "Android";
+  if (platform === "harmony") return "HarmonyOS";
+  return "iOS";
+}
 
 async function windowAction(action: "minimize" | "maximize" | "close") {
   if (!("__TAURI_INTERNALS__" in window)) return;
@@ -138,6 +145,7 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteIndex, setPaletteIndex] = useState(0);
+  const [windowMaximized, setWindowMaximized] = useState(false);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
   const [devicePickerIndex, setDevicePickerIndex] = useState(0);
   const devicePickerRef = useRef<HTMLDivElement>(null);
@@ -282,6 +290,38 @@ export default function App() {
   }, [settings.compactMode]);
 
   useEffect(() => {
+    document.body.classList.toggle("platform-mac", macPlatform);
+    document.body.classList.toggle("platform-win", !macPlatform);
+  }, [macPlatform]);
+
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/window")
+      .then(async ({ getCurrentWindow }) => {
+        const appWindow = getCurrentWindow();
+        const syncMaximized = async () => {
+          try {
+            const maximized = await appWindow.isMaximized();
+            if (!disposed) setWindowMaximized(maximized);
+          } catch {
+            // Ignore transient window state queries.
+          }
+        };
+        await syncMaximized();
+        const release = await appWindow.onResized(() => { void syncMaximized(); });
+        if (disposed) release();
+        else unlisten = release;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
     localStorage.setItem(workspaceStorageKey, JSON.stringify({ activeId, collapsed }));
   }, [activeId, collapsed]);
 
@@ -344,7 +384,32 @@ export default function App() {
         setPaletteOpen((value) => !value);
         return;
       }
+      if (modifier && event.key.toLowerCase() === "t") {
+        if (modal || paletteOpen) return;
+        event.preventDefault();
+        setDevicePickerOpen(false);
+        setUtilityModal((current) => current === "toolbox" ? null : "toolbox");
+        return;
+      }
       if (overlayOpen || paletteOpen) return;
+      if (modifier && event.key === ",") {
+        event.preventDefault();
+        setPage("settings");
+        setDevicePickerOpen(false);
+        mainContentRef.current?.scrollTo({ top: 0, behavior: "auto" });
+        return;
+      }
+      if (modifier && event.key === "\\") {
+        event.preventDefault();
+        setCollapsed((value) => !value);
+        return;
+      }
+      if (modifier && event.key.toLowerCase() === "r" && "__TAURI_INTERNALS__" in window) {
+        event.preventDefault();
+        void refresh();
+        notify("info", "正在刷新设备与工具链");
+        return;
+      }
       if (modifier && /^[1-6]$/.test(event.key)) {
         event.preventDefault();
         const next = navigation[Number(event.key) - 1].id;
@@ -357,7 +422,7 @@ export default function App() {
     };
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
-  }, [deviceIntent, modal, page, paletteOpen, utilityModal]);
+  }, [deviceIntent, modal, notify, page, paletteOpen, refresh, utilityModal]);
 
   useEffect(() => {
     if (!devicePickerOpen) return;
@@ -507,10 +572,16 @@ export default function App() {
   const paletteItems = useMemo(() => {
     const deviceItems = activeDevice?.platform === "android" ? [
       { id: "files-action", label: "打开 Android 文件", detail: activeDevice.name, icon: FolderSync, run: () => navigate("files") },
+      { id: "audit-action", label: "安全审计 / Drozer / 沙盒", detail: activeDevice.name, icon: ShieldAlert, run: () => openDebug("audit") },
+      { id: "logcat-action", label: "打开系统诊断与实时 Logcat", detail: activeDevice.name, icon: ScrollText, run: () => openDebug("system") },
       { id: "scrcpy-action", label: "打开 Android 内嵌投屏", detail: activeDevice.name, icon: MonitorSmartphone, run: () => quickAction("scrcpy") },
       { id: "screenshot-action", label: "截图到剪贴板", detail: activeDevice.name, icon: Camera, run: captureToClipboard },
       { id: "reverse-action", label: `仅创建 USB Reverse :${settings.proxyPort}`, detail: "不修改 Android 系统代理", icon: Cable, run: createDefaultReverse },
-      { id: "frida-action", label: "打开 Android Frida 管理", detail: activeDevice.name, icon: KeyRound, run: () => quickAction("frida") },
+      { id: "frida-action", label: "打开 Android Frida 管理", detail: activeDevice.name, icon: KeyRound, run: () => openDebug("instrumentation") },
+    ] : activeDevice?.platform === "harmony" ? [
+      { id: "harmony-debug-action", label: "打开鸿蒙 hdc 调试与 hilog", detail: activeDevice.name, icon: TerminalSquare, run: () => openDebug("system") },
+      { id: "harmony-apps-action", label: "鸿蒙已安装应用 (bm dump)", detail: activeDevice.name, icon: AppWindow, run: () => openApps("installed") },
+      { id: "harmony-network-action", label: "打开鸿蒙 hdc 端口转发", detail: activeDevice.name, icon: Network, run: () => navigate("network") },
     ] : activeDevice?.platform === "ios" ? [
       { id: "ios-files-action", label: activeIosSshSession ? "打开 iOS 文件" : "连接 iOS SSH", detail: activeDevice.name, icon: FolderSync, run: () => navigate("files") },
       { id: "ios-network-action", label: "打开 iOS 端口隧道", detail: "USB / SSH 转发", icon: Network, run: () => navigate("network") },
@@ -520,13 +591,16 @@ export default function App() {
     ] : [];
     const items = [
       ...navigation.map((item) => ({ id: `page-${item.id}`, label: item.label, detail: `转到${item.label}`, icon: item.icon, run: () => navigate(item.id) })),
-      ...pickerDevices.map((device) => ({ id: `device-${device.id}`, label: `切换设备：${device.name}`, detail: `${device.platform === "android" ? "Android" : "iOS"} · ${device.address ?? device.transport.toUpperCase()}`, icon: Smartphone, run: () => setActiveId(device.id) })),
-      { id: "refresh", label: "刷新设备与工具链", detail: "重新检测本机环境", icon: RefreshCw, run: refresh },
+      { id: "sec-toolbox", label: "打开安全随身工具箱（编解码 / JWT / DeepLink / SQLite）", detail: `离线零依赖（${commandKey()}T）`, icon: Wrench, run: () => setUtilityModal("toolbox") },
+      { id: "apps-diff", label: "双包对比 (Diff)", detail: "对比两个 APK / IPA / HAP 版本的权限、组件与配置变化", icon: GitCompareArrows, run: () => openApps("diff") },
+      ...pickerDevices.map((device) => ({ id: `device-${device.id}`, label: `切换设备：${device.name}`, detail: `${platformLabel(device.platform)} · ${device.address ?? device.transport.toUpperCase()}`, icon: Smartphone, run: () => setActiveId(device.id) })),
+      { id: "refresh", label: "刷新设备与工具链", detail: `重新检测本机环境（${commandKey()}R）`, icon: RefreshCw, run: refresh },
+      { id: "toggle-compact", label: settings.compactMode ? "退出紧凑模式" : "启用紧凑模式", detail: "适配笔记本与窄屏视图密度", icon: PanelLeftClose, run: () => { const next = { ...settings, compactMode: !settings.compactMode }; setSettings(next); localStorage.setItem("mobius.settings", JSON.stringify(next)); } },
       ...deviceItems,
     ];
     const query = paletteQuery.trim().toLowerCase();
     return items.filter((item) => !query || `${item.label} ${item.detail}`.toLowerCase().includes(query));
-  }, [activeDevice, activeIosSshSession, captureToClipboard, createDefaultReverse, paletteQuery, pickerDevices, refresh, settings.proxyPort]);
+  }, [activeDevice, activeIosSshSession, captureToClipboard, createDefaultReverse, paletteQuery, pickerDevices, refresh, settings]);
   useEffect(() => { setPaletteIndex(0); }, [paletteQuery, paletteOpen]);
   const paletteKey = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === "ArrowDown") { event.preventDefault(); setPaletteIndex((current) => paletteItems.length ? (current + 1) % paletteItems.length : 0); }
@@ -534,29 +608,36 @@ export default function App() {
     else if (event.key === "Enter" && paletteItems[paletteIndex]) { event.preventDefault(); void paletteItems[paletteIndex].run(); setPaletteOpen(false); }
   };
 
-  const readyToolCount = tools.filter((tool) => tool.state === "ready").length;
-  const toolIssues = tools.filter((tool) => tool.state !== "ready");
+  const requiredTools = tools.filter((tool) => tool.required);
+  const optionalTools = tools.filter((tool) => !tool.required);
+  const readyRequiredCount = requiredTools.filter((tool) => tool.state === "ready").length;
+  const requiredIssues = requiredTools.filter((tool) => tool.state !== "ready");
+  const readyOptionalNames = optionalTools.filter((tool) => tool.state === "ready").map((tool) => tool.id);
   const toolReady = (id: string) => tools.some((tool) => tool.id === id && tool.state === "ready");
   const activeCoreFailure = activeDevice?.platform === "ios"
     ? activeDevice.connectionSource === "manual"
       ? !toolReady("ssh") || !toolReady("scp")
       : !toolReady("ios")
-    : !toolReady("adb");
-  const toolHealthStatus = loading && !tools.length ? "running" : toolHealthFailed || !tools.length || activeCoreFailure ? "error" : toolIssues.length ? "warning" : "success";
+    : activeDevice?.platform === "harmony"
+      ? !toolReady("hdc")
+      : !toolReady("adb");
+  const toolHealthStatus = loading && !tools.length ? "running" : toolHealthFailed || !tools.length || activeCoreFailure ? "error" : requiredIssues.length ? "warning" : "success";
   const toolHealthLabel = toolHealthFailed
     ? "工具链检测失败 · 显示上次结果"
     : loading && !tools.length
-    ? "正在检测工具链"
-    : !tools.length
-      ? "工具链检测失败"
-      : toolIssues.length
-        ? `工具链 ${readyToolCount}/${tools.length} · ${toolIssues.length} 项待处理`
-        : `工具链 ${readyToolCount}/${tools.length} · 全部就绪`;
+      ? "正在检测工具链"
+      : !tools.length
+        ? "工具链检测失败"
+        : requiredIssues.length
+          ? `核心工具 ${readyRequiredCount}/${requiredTools.length} · ${requiredIssues.length} 项待处理`
+          : `核心工具 ${readyRequiredCount}/${requiredTools.length} 就绪${readyOptionalNames.length ? ` · +${readyOptionalNames.join("/")}` : ""}`;
   const toolHealthTitle = toolHealthFailed
     ? "本次工具链检测失败；点击查看配置并重新检测"
-    : toolIssues.length
-    ? `${toolIssues.map((tool) => tool.name).join("、")} 尚未就绪；点击前往设置`
-    : "点击查看工具链设置";
+    : requiredIssues.length
+      ? `${requiredIssues.map((tool) => tool.name).join("、")} 尚未就绪；点击前往设置`
+      : optionalTools.some((tool) => tool.state !== "ready")
+        ? "核心工具已全部就绪；可选工具（如 HarmonyOS hdc）可在需要时安装。点击查看设置"
+        : "全部工具链已就绪；点击查看设置";
 
   let content;
   if (page === "devices") content = <>
@@ -570,23 +651,23 @@ export default function App() {
   else content = <SettingsPage settings={settings} tools={tools} group={settingsGroup} onGroupChange={setSettingsGroup} onRefreshTools={refresh} onSave={(next) => { void (async () => { try { await api.configureToolchain(configuredToolchain(next)); setSettings(next); localStorage.setItem("mobius.settings", JSON.stringify(next)); document.body.classList.toggle("compact", next.compactMode); await refresh(); notify("success", "设置与工具链已保存"); } catch (error) { notify("error", "工具链配置无效", error instanceof Error ? error.message : String(error)); } })(); }} />;
 
   const handleTitlebarDoubleClick = (event: ReactMouseEvent<HTMLElement>) => {
-    if (!macPlatform || event.button !== 0) return;
+    if (event.button !== 0) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('button, a, input, select, textarea, label, [role="button"], [data-tauri-drag-region="false"]')) return;
     void windowAction("maximize");
   };
 
   return (
-    <div className={`app-shell ${collapsed ? "sidebar-collapsed" : ""} ${settings.compactMode ? "compact" : ""}`}>
+    <div className={`app-shell ${collapsed ? "sidebar-collapsed" : ""} ${settings.compactMode ? "compact" : ""} ${windowMaximized ? "window-maximized" : ""}`}>
       <header className="titlebar" data-tauri-drag-region="deep" onDoubleClick={handleTitlebarDoubleClick}>
         {macPlatform && <div className="mac-window-controls" data-tauri-drag-region="false">
-          <button type="button" className="mac-close" aria-label="关闭窗口" onClick={() => void windowAction("close")}><X size={8} /></button>
-          <button type="button" className="mac-minimize" aria-label="最小化窗口" onClick={() => void windowAction("minimize")}><Minus size={8} /></button>
-          <button type="button" className="mac-maximize" aria-label="最大化窗口" onClick={() => void windowAction("maximize")}><Square size={7} /></button>
+          <button type="button" className="mac-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => void windowAction("close")}><X size={8} /></button>
+          <button type="button" className="mac-minimize" aria-label="最小化窗口" title="最小化窗口" onClick={() => void windowAction("minimize")}><Minus size={8} /></button>
+          <button type="button" className="mac-maximize" aria-label={windowMaximized ? "还原窗口" : "最大化窗口"} title={windowMaximized ? "还原窗口" : "缩放窗口"} onClick={() => void windowAction("maximize")}>{windowMaximized ? <Copy size={7} /> : <Square size={7} />}</button>
         </div>}
         <div className="titlebar-brand"><img src="/brand/mobius-mark.png" alt="" draggable={false} /><span>Mobius</span><small>DEVICE LAB</small></div>
         <div className="titlebar-center"><button type="button" className="command-trigger" aria-haspopup="dialog" onClick={() => setPaletteOpen(true)}><Search size={14} /><span>搜索设备、操作或设置</span><kbd>{commandKey()} K</kbd></button></div>
-        <div className="titlebar-actions"><button type="button" className="icon-button" aria-label="打开活动记录" title="活动记录" onClick={() => setUtilityModal("activity")}><Activity size={16} /></button><button type="button" className="icon-button" aria-label="打开帮助" title="帮助与快捷键" onClick={() => setUtilityModal("help")}><HelpCircle size={16} /></button>{!macPlatform && <div className="window-controls" data-tauri-drag-region="false"><button type="button" aria-label="最小化窗口" onClick={() => void windowAction("minimize")}><Minus size={14} /></button><button type="button" aria-label="最大化窗口" onClick={() => void windowAction("maximize")}><Square size={11} /></button><button type="button" className="window-close" aria-label="关闭窗口" onClick={() => void windowAction("close")}><X size={14} /></button></div>}</div>
+        <div className="titlebar-actions"><button type="button" className="icon-button" aria-label="打开安全随身工具箱" title={`安全工具箱：编解码 / JWT / DeepLink / SQLite (${commandKey()}T)`} onClick={() => setUtilityModal("toolbox")}><Wrench size={15} /></button><button type="button" className="icon-button" aria-label="打开活动记录" title="活动记录" onClick={() => setUtilityModal("activity")}><Activity size={16} /></button><button type="button" className="icon-button" aria-label="打开帮助" title="帮助与快捷键" onClick={() => setUtilityModal("help")}><HelpCircle size={16} /></button>{!macPlatform && <div className="window-controls" data-tauri-drag-region="false"><button type="button" aria-label="最小化窗口" title="最小化" onClick={() => void windowAction("minimize")}><Minus size={14} /></button><button type="button" aria-label={windowMaximized ? "还原窗口" : "最大化窗口"} title={windowMaximized ? "向下还原" : "最大化"} onClick={() => void windowAction("maximize")}>{windowMaximized ? <Copy size={11} /> : <Square size={11} />}</button><button type="button" className="window-close" aria-label="关闭窗口" title="关闭" onClick={() => void windowAction("close")}><X size={14} /></button></div>}</div>
       </header>
 
       <aside className="sidebar">
@@ -627,7 +708,7 @@ export default function App() {
                     type="button"
                     role="menuitemradio"
                     aria-checked={isSelected}
-                    aria-label={`${device.name}，${device.platform === "android" ? "Android" : "iOS"}，${stateLabel}，${locator}`}
+                    aria-label={`${device.name}，${platformLabel(device.platform)}，${stateLabel}，${locator}`}
                     className={isSelected ? "selected" : ""}
                     data-device-index={index}
                     tabIndex={index === devicePickerIndex ? 0 : -1}
@@ -670,11 +751,28 @@ export default function App() {
       </Modal>}
       {utilityModal === "help" && <Modal title="快捷使用" subtitle={`Mobius Device Lab ${packageMetadata.version}`} width={660} onClose={() => setUtilityModal(null)} footer={<Button variant="primary" onClick={() => setUtilityModal(null)}>知道了</Button>}>
         <div className="help-grid">
-          <section><h3>全局快捷键</h3><div><kbd>{commandKey()} K</kbd><span>搜索设备与常用操作</span></div>{navigation.map((item) => <div key={item.id}><kbd>{commandKey()} {item.shortcut}</kbd><span>打开{item.label}</span></div>)}</section>
-          <section><h3>最短路径</h3><div><kbd>工作台</kbd><span>投屏、连接、截图和录屏</span></div><div><kbd>应用</kbd><span>拖入 APK / IPA 后解析与安装</span></div><div><kbd>文件</kbd><span>Android ADB 或 iOS SSH 管理</span></div><div><kbd>网络</kbd><span>Reverse 与系统代理分别控制</span></div><div><kbd>调试</kbd><span>系统结果、Shell 与 Frida</span></div></section>
+          <section>
+            <h3>全局快捷键（{macPlatform ? "macOS" : "Windows / Linux"}）</h3>
+            <div><kbd>{commandKey()} K</kbd><span>打开命令面板</span></div>
+            <div><kbd>{commandKey()} T</kbd><span>打开安全随身工具箱（编解码 / JWT / DeepLink / SQLite）</span></div>
+            <div><kbd>{commandKey()} 1–6</kbd><span>切换工作台 / 应用 / 文件 / 网络 / 调试 / 设置</span></div>
+            <div><kbd>{commandKey()} ,</kbd><span>直达设置与工具链</span></div>
+            <div><kbd>{commandKey()} R</kbd><span>刷新设备与工具链状态</span></div>
+            <div><kbd>{commandKey()} \</kbd><span>折叠 / 展开左侧导航栏</span></div>
+            <div><kbd>{commandKey()} L</kbd><span>控制台快速清屏</span></div>
+          </section>
+          <section>
+            <h3>最短路径</h3>
+            <div><kbd>工作台</kbd><span>投屏、连接、截图录屏与目录定位</span></div>
+            <div><kbd>应用</kbd><span>拖入 APK / IPA / HAP 深度解析与双包 Diff</span></div>
+            <div><kbd>文件</kbd><span>双击打开 / 拖放上传 / 列排序</span></div>
+            <div><kbd>网络</kbd><span>抓包代理、抓包自检、CA 证书与端口转发</span></div>
+            <div><kbd>调试</kbd><span>Frida、Drozer 安全审计、实时 Logcat 与 hdc</span></div>
+          </section>
         </div>
         <InlineNotice tone="info" title="设备始终固定">顶部设备菜单可在当前页面原地切换；每个写操作仍会显示并绑定明确目标。</InlineNotice>
       </Modal>}
+      {utilityModal === "toolbox" && <Suspense fallback={null}><SecurityToolboxModal activeDevice={activeDevice} onClose={() => setUtilityModal(null)} notify={notify} record={record} /></Suspense>}
       {paletteOpen && <div className="palette-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setPaletteOpen(false)}><section className="command-palette" role="dialog" aria-modal="true" aria-label="命令面板"><header><Command size={18} /><input autoFocus value={paletteQuery} onChange={(e) => setPaletteQuery(e.target.value)} onKeyDown={paletteKey} placeholder="输入设备、操作或页面名称…" aria-controls="command-results" aria-activedescendant={paletteItems[paletteIndex] ? `command-${paletteItems[paletteIndex].id}` : undefined} /><kbd>ESC</kbd></header><div id="command-results" className="palette-results" role="listbox">{paletteItems.map(({ id, label, detail, icon: Icon, run }, index) => <button id={`command-${id}`} role="option" aria-selected={index === paletteIndex} key={id} className={index === paletteIndex ? "active" : ""} onMouseEnter={() => setPaletteIndex(index)} onClick={() => { void run(); setPaletteOpen(false); }}><span><Icon size={17} /></span><div><strong>{label}</strong><small>{detail}</small></div><Play size={13} /></button>)}{!paletteItems.length && <div className="palette-empty">没有匹配的设备或操作</div>}</div><footer><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><Sparkles size={12} /> Mobius Command</span></footer></section></div>}
       <ToastStack messages={toasts} dismiss={(id) => setToasts((current) => current.filter((item) => item.id !== id))} />
     </div>

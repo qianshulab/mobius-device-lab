@@ -494,22 +494,147 @@ fn system_path_directories(program: &str) -> Vec<PathBuf> {
             .filter(|directory| directory.is_absolute())
             .collect::<Vec<_>>(),
     );
+    if program == "hdc" {
+        directories.extend(harmony_sdk_directories());
+    }
     #[cfg(target_os = "macos")]
-    directories.extend([
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-        PathBuf::from("/usr/bin"),
-    ]);
+    {
+        directories.extend([
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/opt/local/bin"),
+            PathBuf::from("/usr/bin"),
+        ]);
+        // macOS GUI apps launched from Finder inherit a minimal PATH that omits
+        // Homebrew, pyenv, pipx, uv, conda, and user Python script locations
+        // where frida/objection/drozer/hdc are commonly installed.
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            directories.extend([
+                home.join(".local/bin"),
+                home.join(".pyenv/shims"),
+                home.join(".cargo/bin"),
+                home.join("miniconda3/bin"),
+                home.join("anaconda3/bin"),
+                home.join("miniforge3/bin"),
+            ]);
+            for version_dir in versioned_subdirectories(&home.join("Library/Python")) {
+                directories.push(version_dir.join("bin"));
+            }
+        }
+        for version_dir in
+            versioned_subdirectories(Path::new("/Library/Frameworks/Python.framework/Versions"))
+        {
+            directories.push(version_dir.join("bin"));
+        }
+    }
     #[cfg(target_os = "linux")]
-    directories.extend([
-        PathBuf::from("/usr/local/bin"),
-        PathBuf::from("/usr/bin"),
-        PathBuf::from("/snap/bin"),
-    ]);
+    {
+        directories.extend([
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/snap/bin"),
+        ]);
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            directories.extend([
+                home.join(".local/bin"),
+                home.join(".pyenv/shims"),
+                home.join(".cargo/bin"),
+            ]);
+        }
+    }
     #[cfg(windows)]
-    if !is_open_ssh {
-        if let Some(windows_dir) = std::env::var_os("WINDIR") {
-            directories.push(PathBuf::from(windows_dir).join("System32/OpenSSH"));
+    {
+        if !is_open_ssh {
+            if let Some(windows_dir) = std::env::var_os("WINDIR") {
+                directories.push(PathBuf::from(windows_dir).join("System32/OpenSSH"));
+            }
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            let profile = PathBuf::from(profile);
+            directories.extend([
+                profile.join(".local").join("bin"),
+                profile.join("scoop").join("shims"),
+                profile.join(".cargo").join("bin"),
+            ]);
+        }
+        if let Some(local_data) = std::env::var_os("LOCALAPPDATA") {
+            let python_root = PathBuf::from(local_data).join("Programs").join("Python");
+            for py_dir in versioned_subdirectories(&python_root) {
+                directories.push(py_dir.join("Scripts"));
+                directories.push(py_dir);
+            }
+        }
+        if let Some(roaming_data) = std::env::var_os("APPDATA") {
+            let python_root = PathBuf::from(roaming_data).join("Python");
+            for py_dir in versioned_subdirectories(&python_root) {
+                directories.push(py_dir.join("Scripts"));
+            }
+        }
+    }
+    deduplicate_paths(&mut directories);
+    directories
+}
+
+fn harmony_sdk_directories() -> Vec<PathBuf> {
+    let mut roots = [
+        "HDC_HOME",
+        "DEVECO_SDK_HOME",
+        "OHOS_SDK_HOME",
+        "HOS_SDK_HOME",
+    ]
+    .into_iter()
+    .filter_map(std::env::var_os)
+    .map(PathBuf::from)
+    .filter(|path| path.is_absolute())
+    .collect::<Vec<_>>();
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            roots.push(home.join("Library/OpenHarmony/Sdk"));
+            roots.push(home.join("Library/Huawei/Sdk"));
+        }
+        roots.push(PathBuf::from(
+            "/Applications/DevEco-Studio.app/Contents/sdk",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        roots.push(home.join("OpenHarmony/Sdk"));
+        roots.push(home.join("Huawei/Sdk"));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local_data) = std::env::var_os("LOCALAPPDATA") {
+            let local_data = PathBuf::from(local_data);
+            roots.push(local_data.join("OpenHarmony").join("Sdk"));
+            roots.push(local_data.join("Huawei").join("Sdk"));
+        }
+        if let Some(program_files) = std::env::var_os("ProgramFiles") {
+            roots.push(
+                PathBuf::from(program_files)
+                    .join("Huawei")
+                    .join("DevEco Studio")
+                    .join("sdk"),
+            );
+        }
+    }
+
+    let mut directories = Vec::new();
+    for root in roots {
+        directories.push(root.clone());
+        directories.push(root.join("toolchains"));
+        directories.push(root.join("openharmony").join("toolchains"));
+        directories.push(root.join("default").join("openharmony").join("toolchains"));
+        for version_dir in versioned_subdirectories(&root) {
+            directories.push(version_dir.join("toolchains"));
+        }
+        for version_dir in versioned_subdirectories(&root.join("openharmony")) {
+            directories.push(version_dir.join("toolchains"));
         }
     }
     deduplicate_paths(&mut directories);

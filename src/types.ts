@@ -758,6 +758,145 @@ export interface HarmonyInstalledApp {
   bundleName: string;
 }
 
+export interface HarmonyPortForward {
+  connectKey: string;
+  direction: "forward" | "reverse" | string;
+  local: string;
+  remote: string;
+  taskType: string;
+}
+
+export interface AndroidLogcatSnapshot {
+  serial: string;
+  level: "V" | "D" | "I" | "W" | "E" | "F" | string;
+  packageName?: string;
+  pid?: number;
+  lineCount: number;
+  output: string;
+  warnings: string[];
+}
+
+export interface SqliteTableSummary {
+  name: string;
+  kind: string;
+  rowCount: number;
+  sql?: string;
+  columns: string[];
+  sampleRows: string[][];
+}
+
+export interface SqliteSensitiveHit {
+  tableName: string;
+  columnName: string;
+  preview: string;
+}
+
+export interface SqliteInspection {
+  sourceLabel: string;
+  fileSize: number;
+  encrypted: boolean;
+  encryptionHint?: string;
+  headerHex?: string;
+  sqliteVersion: string;
+  tables: SqliteTableSummary[];
+  sensitiveHits: SqliteSensitiveHit[];
+  warnings: string[];
+}
+
+export interface SqliteTablePreview {
+  tableName: string;
+  totalRows: number;
+  matchedRows: number;
+  columns: string[];
+  rows: string[][];
+  truncated: boolean;
+}
+
+export interface PackageArchiveEntry {
+  path: string;
+  category: "dex" | "native" | "config" | "cert" | "web" | "resource" | "other" | string;
+  size: number;
+  compressedSize: number;
+}
+
+export interface PackageArchiveListing {
+  totalEntries: number;
+  truncated: boolean;
+  dexCount: number;
+  nativeCount: number;
+  configCount: number;
+  certCount: number;
+  webCount: number;
+  entries: PackageArchiveEntry[];
+}
+
+export interface PackageEntryPreview {
+  entryPath: string;
+  decoder: string;
+  sizeBytes: number;
+  content: string;
+  truncated: boolean;
+  sensitiveHits: string[];
+}
+
+export interface DexSearchHit {
+  dexFile: string;
+  kind: "class" | "method" | "string" | string;
+  className: string;
+  member?: string;
+  matchedRule: string;
+}
+
+export interface DexSearchResult {
+  dexFiles: string[];
+  totalClasses: number;
+  totalMethods: number;
+  totalStrings: number;
+  queryLabel: string;
+  hits: DexSearchHit[];
+  truncated: boolean;
+  warnings: string[];
+}
+
+export interface BuiltinProxyEntry {
+  id: number;
+  timestamp: string;
+  protocol: "HTTP" | "HTTPS" | string;
+  method: string;
+  host: string;
+  url: string;
+  statusCode?: number;
+  durationMs: number;
+  requestBytes: number;
+  responseBytes: number;
+  requestHeaders: string;
+  requestBody: string;
+  responseHeaders: string;
+  responseBody: string;
+  riskFlags: string[];
+}
+
+export interface BuiltinProxyStatus {
+  running: boolean;
+  bindAddress: string;
+  port: number;
+  capturedCount: number;
+  riskyCount: number;
+  uniqueHosts: number;
+}
+
+export interface BuiltinProxySnapshot {
+  status: BuiltinProxyStatus;
+  hosts: string[];
+  entries: BuiltinProxyEntry[];
+}
+
+export interface SavedFridaScript {
+  name: string;
+  path: string;
+  sizeBytes: number;
+}
+
 export interface ToastMessage {
   id: number;
   type: "success" | "error" | "info" | "warning";

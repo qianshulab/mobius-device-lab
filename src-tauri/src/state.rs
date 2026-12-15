@@ -1,15 +1,18 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     net::TcpStream,
     path::PathBuf,
     process::Child,
-    sync::{atomic::AtomicBool, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64},
+        Arc, Mutex,
+    },
     time::Instant,
 };
 
 use crate::models::{
-    IosDeviceAction, IosPortTunnelDirection, IosPortTunnelTransport, IosSshAuthMode, PortDirection,
-    SecretString,
+    BuiltinProxyEntry, IosDeviceAction, IosPortTunnelDirection, IosPortTunnelTransport,
+    IosSshAuthMode, PortDirection, SecretString,
 };
 
 #[derive(Debug, Clone)]
@@ -161,6 +164,15 @@ pub(crate) struct ManagedAndroidScreenRecording {
     pub warnings: Vec<String>,
 }
 
+#[derive(Clone)]
+pub(crate) struct ManagedBuiltinProxy {
+    pub bind_address: String,
+    pub port: u16,
+    pub stop: Arc<AtomicBool>,
+    pub next_id: Arc<AtomicU64>,
+    pub entries: Arc<Mutex<VecDeque<BuiltinProxyEntry>>>,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct AppState {
     pub screen_streams: Arc<Mutex<HashMap<String, ManagedAndroidScreenStream>>>,
@@ -173,6 +185,7 @@ pub(crate) struct AppState {
     pub screen_recording_lifecycle_lock: Arc<Mutex<()>>,
     pub frida_processes: Arc<Mutex<HashMap<String, ManagedFridaProcess>>>,
     pub proxies: Arc<Mutex<HashMap<String, ManagedProxy>>>,
+    pub builtin_proxy: Arc<Mutex<Option<ManagedBuiltinProxy>>>,
     pub port_mappings: Arc<Mutex<Vec<ManagedPortMapping>>>,
     pub ios_ssh_sessions: Arc<Mutex<HashMap<String, ManagedIosSshSession>>>,
     pub ios_port_tunnels: Arc<Mutex<HashMap<String, ManagedIosPortTunnel>>>,
